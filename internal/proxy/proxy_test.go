@@ -1018,10 +1018,10 @@ func TestPinReserveSkipsRefusedTarget(t *testing.T) {
 			})
 			g := newGateway(t, sessionTargets(a.URL, b.URL, "strict")+"breaker:\n  failure_threshold: 1\n  cooldown: "+tc.cooldown+"\n")
 			breakers, endpoint := g.h.rt.Load().breakers, config.EndpointName("a", "chat")
-			breakers.Failure(endpoint, false)
+			breakers.Failure(endpoint, nil)
 			if tc.holdProbe {
 				time.Sleep(10 * time.Millisecond)
-				if ok, probe := breakers.Admit(endpoint); !ok || !probe {
+				if ok, probe := breakers.Admit(endpoint); !ok || probe == nil {
 					t.Fatal("could not take the probe")
 				}
 			}
@@ -1155,7 +1155,7 @@ breaker:
 	aCreate.Store(529)
 	create()
 	aCreate.Store(200)
-	g.h.rt.Load().breakers.Success("a.anthropic")
+	g.h.rt.Load().breakers.Success("a.anthropic", nil)
 
 	aCount.Store(200)
 	res = count()
@@ -1217,7 +1217,7 @@ breaker:
 	if res := create(); gjson.Get(res.body, "from").Str != "b" {
 		t.Fatalf("create: %s", res.body)
 	}
-	g.h.rt.Load().breakers.Success("a.responses")
+	g.h.rt.Load().breakers.Success("a.responses", nil)
 
 	res := search("S")
 	if gjson.Get(res.body, "from").Str != "b" || b.last().path != "/v1/alpha/search" || b.last().header.Get("Authorization") != "Bearer key-b" {

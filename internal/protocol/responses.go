@@ -1,7 +1,9 @@
 package protocol
 
 import (
+	"encoding/json"
 	"net/http"
+	"strings"
 
 	"github.com/tidwall/gjson"
 )
@@ -84,3 +86,54 @@ func observeResponses(st *usageState, _ string, obj gjson.Result) {
 }
 
 func (responsesProtocol) ErrorBody(code, msg string) []byte { return openAIErrorBody(code, msg) }
+
+// ResponsesEvent contains only the fields the relay needs to route a create
+// or account for an upstream event. The original message is forwarded.
+type ResponsesEvent struct {
+	Type, StreamID, ResponseID string
+	Terminal, Failed           bool
+	Status                     int
+	Error                      string // the error object of a failed response, as sent
+	Usage                      Usage
+}
+
+// BelongsToTurn distinguishes Responses events and lane-specific extensions
+// from connection-level notifications such as provider heartbeats.
+func (e ResponsesEvent) BelongsToTurn() bool {
+	return e.StreamID != "" || e.ResponseID != "" || e.Type == "error" || strings.HasPrefix(e.Type, "response.")
+}
+
+func ReadResponsesEvent(data []byte) ResponsesEvent {
+	e := ResponsesEvent{
+		Type:       gjson.GetBytes(data, "type").Str,
+		StreamID:   gjson.GetBytes(data, "stream_id").Str,
+		ResponseID: gjson.GetBytes(data, "response.id").Str,
+	}
+	switch e.Type {
+	case "error", "response.failed", "response.incomplete", "response.completed", "response.cancelled":
+		e.Terminal = true
+		switch e.Type {
+		case "error":
+			e.Failed, e.Error = true, gjson.GetBytes(data, "error").Raw
+		case "response.failed":
+			e.Failed, e.Error = true, gjson.GetBytes(data, "response.error").Raw
+		}
+		e.Status = int(gjson.GetBytes(data, "status").Int())
+		var st usageState
+		observeResponses(&st, "", gjson.ParseBytes(data))
+		e.Usage = st.usage
+	}
+	return e
+}
+
+func ResponsesSocketError(status int, code, message, streamID string) []byte {
+	event := map[string]any{
+		"type": "error", "status": status,
+		"error": map[string]string{"type": "verbatim_error", "code": code, "message": message},
+	}
+	if streamID != "" {
+		event["stream_id"] = streamID
+	}
+	b, _ := json.Marshal(event)
+	return b
+}

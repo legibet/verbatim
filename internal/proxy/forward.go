@@ -64,15 +64,19 @@ type exchange struct {
 	op    protocol.Operation
 	start time.Time
 
-	pin       pinRef
-	committed bool // status and headers have been written to the client
-	forwarded bool // the last attempt's response is what the client got
-	abort     bool // abort the client connection once the row is recorded
+	pin         pinRef
+	socketProbe *route.Probe // completes a half-open attempt on a reused socket
+	committed   bool         // status and headers have been written to the client
+	forwarded   bool         // the last attempt's response is what the client got
+	abort       bool         // abort the client connection once the row is recorded
 
 	row      store.Request
 	routing  routingJSON
 	attempts []attemptJSON
+	failure  *gatewayError // rendered as HTTP or a WebSocket error event
 }
+
+type gatewayError struct{ code, message string }
 
 // pinRef is the pin this request looked up or reserved.
 type pinRef struct {
@@ -143,8 +147,18 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, id string, p p
 	}
 	h.exchanges.Add(1)
 	defer h.exchanges.Done()
+	x := h.newExchange(rt, w, r, id, p, op)
+	x.run()
+	x.record()
+	if x.abort {
+		// Don't let an SDK mistake a truncated response for success.
+		panic(http.ErrAbortHandler)
+	}
+}
+
+func (h *Handler) newExchange(rt *runtime, w http.ResponseWriter, r *http.Request, id string, p protocol.Protocol, op protocol.Operation) *exchange {
 	start := time.Now()
-	x := &exchange{
+	return &exchange{
 		h: h, rt: rt, w: w, r: r, proto: p, op: op, start: start,
 		row: store.Request{TS: start, RequestID: id, Protocol: string(p.ID()), Operation: string(op)},
 		routing: routingJSON{
@@ -155,22 +169,15 @@ func (h *Handler) forward(w http.ResponseWriter, r *http.Request, id string, p p
 		},
 		attempts: []attemptJSON{},
 	}
-	x.run()
-	x.record()
-	if x.abort {
-		// Abort rather than close cleanly, so the client's SDK sees an error
-		// instead of a truncated success (docs/forwarding.md).
-		panic(http.ErrAbortHandler)
-	}
 }
 
 func (x *exchange) run() {
 	rt := x.rt
-	defer x.h.inflight.Add(-1)
-	if limit := rt.cfg.Server.MaxInflight; x.h.inflight.Add(1) > int64(limit) {
+	if limit := rt.cfg.Server.MaxInflight; !x.h.acquireSlot(limit) {
 		x.fail(http.StatusServiceUnavailable, "too_many_inflight", fmt.Sprintf("more than %d requests in flight", limit))
 		return
 	}
+	defer x.h.inflight.Add(-1)
 
 	body, err := io.ReadAll(http.MaxBytesReader(x.w, x.r.Body, rt.cfg.Server.MaxBodyBytes))
 	if err != nil {
@@ -181,19 +188,42 @@ func (x *exchange) run() {
 		x.cancelled(fmt.Sprintf("read request body: %v", err))
 		return
 	}
-	contentType := x.r.Header.Get("Content-Type")
-	model, err := x.proto.ModelFromBody(body, contentType)
+	x.row.Stream = x.proto.Stream(body, x.r.Header.Get("Content-Type"))
+	if order := x.targets(body, false, ""); len(order) > 0 {
+		x.attemptAll(body, order)
+	}
+}
+
+func (x *exchange) targets(body []byte, websocket bool, connected string) []route.Candidate {
+	routeName, cands := x.matchCandidates(body, websocket)
+	if len(cands) == 0 {
+		return nil
+	}
+	order := x.order(body, routeName, cands, websocket, connected)
+	for _, c := range order {
+		x.routing.Order = append(x.routing.Order, *target(c.TargetID))
+	}
+	return order
+}
+
+func (x *exchange) matchCandidates(body []byte, websocket bool) (string, []route.Candidate) {
+	model, err := x.proto.ModelFromBody(body, x.r.Header.Get("Content-Type"))
 	if err != nil {
 		x.fail(http.StatusBadRequest, "no_model", err.Error())
-		return
+		return "", nil
 	}
 	x.row.ClientModel = model
-	x.row.Stream = x.proto.Stream(body, contentType)
-
-	routeName, cands, ok := rt.routes.Match(x.proto.ID(), model)
+	var routeName string
+	var cands []route.Candidate
+	var ok bool
+	if websocket {
+		routeName, cands, ok = x.rt.routes.MatchWebsocket(model)
+	} else {
+		routeName, cands, ok = x.rt.routes.Match(x.proto.ID(), model)
+	}
 	if !ok {
 		x.fail(http.StatusNotFound, "no_route", fmt.Sprintf("no route serves model %q over the %s protocol", model, x.proto.ID()))
-		return
+		return "", nil
 	}
 	x.row.Route = &routeName
 	x.routing.Route = routeName
@@ -201,64 +231,36 @@ func (x *exchange) run() {
 		x.routing.Candidates = append(x.routing.Candidates, candidateJSON{c.Provider, c.Model, c.Priority, c.Weight})
 	}
 
-	order, ok := x.order(body, model, routeName, cands)
-	if !ok {
-		return
-	}
-	for _, c := range order {
-		x.routing.Order = append(x.routing.Order, *target(c.TargetID))
-	}
-	x.attemptAll(body, order)
+	return routeName, cands
 }
 
-// order resolves ownership and affinity into the attempt order
-// (docs/routing.md, docs/affinity.md). It reports false after answering the
-// client itself.
-func (x *exchange) order(body []byte, model, routeName string, cands []route.Candidate) ([]route.Candidate, bool) {
-	h := x.h
+// order resolves ownership and affinity before dispatch.
+func (x *exchange) order(body []byte, routeName string, cands []route.Candidate, websocket bool, connected string) []route.Candidate {
+	model := x.row.ClientModel
 	key, source, hasKey := x.rt.rules.Key(x.proto, model, x.r.Header, body)
 	if hasKey {
+		x.pin.key = affinity.PinKey{Protocol: x.proto.ID(), Key: key, Model: model}
 		x.row.AffinityKey = &key
 		x.routing.Pin.Source = source
 	}
-
-	// A continuation can only be served by the upstream that holds the
-	// referenced state. The owner is used as recorded, even when the route's
-	// targets have changed since; only its provider must still serve this
-	// protocol.
 	if id, ok := x.proto.ContinuationRef(body); ok {
-		provider, upstreamModel, found, err := h.store.Owner(id)
-		if err != nil {
-			x.fail(http.StatusInternalServerError, "internal_error", err.Error())
-			return nil, false
-		}
+		owner, found := x.ownerCandidate(id, cands, websocket)
 		if !found {
-			x.fail(http.StatusNotFound, "unknown_response_id",
-				fmt.Sprintf("response %q was not produced through this gateway, or its record has expired", id))
-			return nil, false
+			return nil
 		}
-		if _, ok := x.rt.cfg.Providers[provider].Endpoints[string(x.proto.ID())]; !ok {
-			x.fail(http.StatusNotFound, "unknown_response_id",
-				fmt.Sprintf("response %q belongs to provider %q, which no longer has a %s endpoint", id, provider, x.proto.ID()))
-			return nil, false
-		}
-		owner := route.Candidate{Provider: provider, Model: upstreamModel, Priority: 1, Weight: 1}
-		if i := slices.IndexFunc(cands, func(c route.Candidate) bool { return c.TargetID == owner.TargetID }); i >= 0 {
-			owner = cands[i]
-		}
-		x.routing.Owner = &ownerJSON{ID: id, Provider: provider, UpstreamModel: upstreamModel}
-		return []route.Candidate{owner}, true
+		return []route.Candidate{owner}
 	}
 
-	order := x.rt.routes.Order(routeName, x.proto.ID(), cands)
+	// Prefer the already-connected provider before reserving a pin. Reuse
+	// preserves the round-robin turn for the next request needing a dial.
+	order := x.rt.routes.ConnectionOrder(routeName, x.proto.ID(), cands, connected)
 	if !hasKey {
-		return order, true
+		return order
 	}
-	x.pin.key = affinity.PinKey{Protocol: x.proto.ID(), Key: key, Model: model}
 	if x.op.Auxiliary() {
 		// count_tokens and search follow a pin but never create one
 		// (docs/affinity.md).
-		x.pin.target, x.pin.has = h.pins.Get(x.pin.key)
+		x.pin.target, x.pin.has = x.h.pins.Get(x.pin.key)
 	} else {
 		// Reserving before the first attempt makes concurrent first requests
 		// of a session agree on one target (docs/affinity.md). The reserved
@@ -267,11 +269,11 @@ func (x *exchange) order(body []byte, model, routeName string, cands []route.Can
 		i := slices.IndexFunc(order, func(c route.Candidate) bool {
 			return x.rt.breakers.WouldAdmit(config.EndpointName(c.Provider, string(x.proto.ID())))
 		})
-		x.pin.target, x.pin.reserved = h.pins.Reserve(x.pin.key, order[max(i, 0)].TargetID)
+		x.pin.target, x.pin.reserved = x.h.pins.Reserve(x.pin.key, order[max(i, 0)].TargetID)
 		x.pin.has = true
 	}
 	if !x.pin.has {
-		return order, true
+		return order
 	}
 	x.routing.Pin.Target = target(x.pin.target)
 	switch {
@@ -279,7 +281,11 @@ func (x *exchange) order(body []byte, model, routeName string, cands []route.Can
 		x.routing.Pin.State = pinReserved
 	case slices.ContainsFunc(order, func(c route.Candidate) bool { return c.TargetID == x.pin.target }):
 		x.routing.Pin.State = pinHit
-		order = route.Front(order, x.pin.target)
+		// Only strict affinity can require replacing an eligible connection.
+		reuse := connected != "" && order[0].Provider == connected
+		if !reuse || x.pin.target.Provider == connected || x.rt.cfg.Affinity.Mode == "strict" {
+			order = route.Front(order, x.pin.target)
+		}
 		if x.rt.cfg.Affinity.Mode == "strict" {
 			// strict: the pinned target's failure is the request's result.
 			order = order[:1]
@@ -287,7 +293,35 @@ func (x *exchange) order(body []byte, model, routeName string, cands []route.Can
 	}
 	// A pin to a target the route no longer offers stays "none" here and is
 	// moved to whichever target gets committed.
-	return order, true
+	return order
+}
+
+// An owner is eligible even after its route changes, while its provider
+// still serves this protocol and transport.
+func (x *exchange) ownerCandidate(id string, cands []route.Candidate, websocket bool) (route.Candidate, bool) {
+	provider, model, found, err := x.h.store.Owner(id)
+	if err != nil {
+		x.fail(http.StatusInternalServerError, "internal_error", err.Error())
+		return route.Candidate{}, false
+	}
+	if !found {
+		x.fail(http.StatusNotFound, "unknown_response_id",
+			fmt.Sprintf("response %q was not produced through this gateway, or its record has expired", id))
+		return route.Candidate{}, false
+	}
+	x.routing.Owner = &ownerJSON{id, provider, model}
+	if e, ok := x.rt.cfg.Providers[provider].Endpoints[string(x.proto.ID())]; !ok || (websocket && !e.Websocket) {
+		x.fail(http.StatusNotFound, "unknown_response_id",
+			fmt.Sprintf("response %q belongs to provider %q, which cannot serve this request", id, provider))
+		return route.Candidate{}, false
+	}
+	t := route.TargetID{Provider: provider, Model: model}
+	for _, c := range cands {
+		if c.TargetID == t {
+			return c, true
+		}
+	}
+	return route.Candidate{TargetID: t, Priority: 1, Weight: 1}, true
 }
 
 // failedResponse is the buffered response of a failed attempt, kept in case
@@ -360,7 +394,7 @@ func (x *exchange) attemptAll(body []byte, order []route.Candidate) {
 			if x.op.Auxiliary() {
 				x.verdict(endpoint, probe, false)
 			} else {
-				x.rt.breakers.Success(endpoint)
+				x.rt.breakers.Success(endpoint, probe)
 			}
 			x.commitPin(c.TargetID)
 			x.commit(resp, c)
@@ -427,11 +461,11 @@ func counted(status int) bool {
 // Auxiliary operations never feed it: a healthy provider may well lack
 // count_tokens or search. A probe that ends without a counted failure is
 // abandoned so the next request can probe.
-func (x *exchange) verdict(endpoint string, probe, failure bool) {
+func (x *exchange) verdict(endpoint string, probe *route.Probe, failure bool) {
 	if failure && !x.op.Auxiliary() {
 		x.rt.breakers.Failure(endpoint, probe)
-	} else if probe {
-		x.rt.breakers.Abandon(endpoint)
+	} else {
+		x.rt.breakers.FinishProbe(probe, false)
 	}
 }
 
@@ -463,17 +497,27 @@ func (x *exchange) releasePin() {
 // build makes the attempt's upstream request from the original client
 // request (docs/forwarding.md): model name, overrides, URL, and headers.
 func (x *exchange) build(body []byte, c route.Candidate) (*http.Request, error) {
+	body, err := x.editBody(body, c.TargetID)
+	if err != nil {
+		return nil, err
+	}
+	return x.upstreamRequest(body, c.TargetID)
+}
+
+func (x *exchange) editBody(body []byte, c route.TargetID) ([]byte, error) {
 	p := x.rt.cfg.Providers[c.Provider]
-	e := p.Endpoints[string(x.proto.ID())]
 	var err error
 	if c.Model != x.row.ClientModel {
 		if body, err = x.proto.SetModel(body, x.r.Header.Get("Content-Type"), c.Model); err != nil {
 			return nil, err
 		}
 	}
-	if body, err = applyOverrides(body, p.Overrides); err != nil {
-		return nil, err
-	}
+	return applyOverrides(body, p.Overrides)
+}
+
+func (x *exchange) upstreamRequest(body []byte, c route.TargetID) (*http.Request, error) {
+	p := x.rt.cfg.Providers[c.Provider]
+	e := p.Endpoints[string(x.proto.ID())]
 	u := e.BaseURL + x.proto.Suffix(x.op)
 	if q := x.r.URL.RawQuery; q != "" {
 		u += "?" + q
@@ -687,16 +731,14 @@ func (x *exchange) commit(resp *http.Response, c route.Candidate) {
 	if len(errBody) > 0 {
 		x.row.Error = new(excerpt(errBody, resp.Header, x.rt.cfg.Log.ErrorExcerptBytes))
 	}
-	x.setUsage(tee, c)
+	if u, ok := tee.usage(); ok {
+		x.setUsage(u, c.Model)
+	}
 }
 
 // setUsage fills the token columns and, unless the operation is auxiliary,
 // the cost (docs/usage-and-pricing.md).
-func (x *exchange) setUsage(tee *usageTee, c route.Candidate) {
-	u, ok := tee.usage()
-	if !ok {
-		return
-	}
+func (x *exchange) setUsage(u protocol.Usage, upstreamModel string) {
 	x.row.InputTokens, x.row.CacheReadTokens, x.row.CacheWriteTokens = u.Input, u.CacheRead, u.CacheWrite
 	x.row.CacheWrite1hTokens, x.row.OutputTokens, x.row.ReasoningTokens = u.CacheWrite1h, u.Output, u.Reasoning
 	x.row.InputImageTokens, x.row.OutputImageTokens = u.InputImage, u.OutputImage
@@ -707,7 +749,7 @@ func (x *exchange) setUsage(tee *usageTee, c route.Candidate) {
 	if x.op.Auxiliary() || t == nil {
 		return
 	}
-	key, price, ok := t.Lookup(x.row.ClientModel, c.Model)
+	key, price, ok := t.Lookup(x.row.ClientModel, upstreamModel)
 	if !ok {
 		return
 	}
@@ -722,7 +764,10 @@ func (x *exchange) setUsage(tee *usageTee, c route.Candidate) {
 
 // fail answers with a verbatim-generated error (docs/forwarding.md).
 func (x *exchange) fail(status int, code, msg string) {
-	writeError(x.w, x.proto, status, code, msg)
+	if x.w != nil {
+		writeError(x.w, x.proto, status, code, msg)
+	}
+	x.failure = &gatewayError{code, msg}
 	x.committed = true
 	x.row.Status, x.row.Outcome = status, outcomeGatewayError
 	x.row.Error = new(code + ": " + msg)

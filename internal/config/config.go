@@ -384,6 +384,9 @@ func (c *checker) providers(cfg *Config) {
 			default:
 				c.errorf(epath, "unknown protocol; must be one of %s", strings.Join(protocols, ", "))
 			}
+			if e.Websocket && proto != "responses" {
+				c.errorf(epath+".websocket", "can only be enabled on a responses endpoint")
+			}
 			if e.Auth == "" {
 				e.Auth = auth
 			}
@@ -428,7 +431,7 @@ func (c *checker) providers(cfg *Config) {
 			c.errorf(path+".overrides", "not supported on a provider with an images endpoint: overrides edit JSON, and an images request may be multipart; give the images endpoint a provider of its own")
 		}
 		_, anthropic := p.Endpoints["anthropic"]
-		c.overrides(path, anthropic, p.Overrides)
+		c.overrides(path, anthropic, p.Endpoints["responses"].Websocket, p.Overrides)
 		for i, s := range p.FailoverOn {
 			if s < 400 || s > 599 {
 				c.errorf(fmt.Sprintf("%s.failover_on[%d]", path, i), "must be a 4xx or 5xx status, got %d", s)
@@ -437,7 +440,7 @@ func (c *checker) providers(cfg *Config) {
 	}
 }
 
-func (c *checker) overrides(path string, anthropic bool, ops []Override) {
+func (c *checker) overrides(path string, anthropic, websocket bool, ops []Override) {
 	var seen [][]string // key segments per override, nil when invalid
 	for i, o := range ops {
 		opath := fmt.Sprintf("%s.overrides[%d]", path, i)
@@ -467,6 +470,9 @@ func (c *checker) overrides(path string, anthropic bool, ops []Override) {
 		}
 		if anthropic && slices.Contains([]string{"system", "tools", "messages"}, segs[0]) {
 			c.errorf(field, "%q: system, tools and messages cannot be overridden on a provider with an anthropic endpoint; it would change the preserved-thinking prefix", target)
+		}
+		if websocket && (segs[0] == "type" || segs[0] == "stream_id") {
+			c.errorf(field, "%q: WebSocket envelope fields type and stream_id cannot be overridden", target)
 		}
 		for j, prev := range seen[:i] {
 			if prev != nil && (hasPrefix(prev, segs) || hasPrefix(segs, prev)) {
@@ -644,13 +650,13 @@ func (c *checker) routes(cfg *Config) {
 	}
 
 	// An exact-name route is unreachable when earlier pattern routes matching
-	// its name already serve every protocol it has targets for
+	// its name already serve every protocol and transport it has targets for
 	// (docs/routing.md).
 	for i, r := range cfg.Routes {
 		if !IsExact(r.Model) {
 			continue
 		}
-		left := routeProtocols(cfg, r)
+		left := routeTransports(cfg, r)
 		shadowedBy := -1
 		for j, earlier := range cfg.Routes[:i] {
 			if IsExact(earlier.Model) || !MatchGlob(earlier.Model, r.Model) {
@@ -659,22 +665,26 @@ func (c *checker) routes(cfg *Config) {
 			if shadowedBy < 0 {
 				shadowedBy = j
 			}
-			for p := range routeProtocols(cfg, earlier) {
+			for p := range routeTransports(cfg, earlier) {
 				delete(left, p)
 			}
 		}
 		if shadowedBy >= 0 && len(left) == 0 && len(r.Targets) > 0 {
-			c.warnf(fmt.Sprintf("routes[%d]", i), "unreachable: earlier pattern routes starting at routes[%d] (%q) match %q for every protocol it serves",
+			c.warnf(fmt.Sprintf("routes[%d]", i), "unreachable: earlier pattern routes starting at routes[%d] (%q) match %q for every protocol and transport it serves",
 				shadowedBy, cfg.Routes[shadowedBy].Model, r.Model)
 		}
 	}
 }
 
-func routeProtocols(cfg *Config, r Route) map[string]bool {
+func routeTransports(cfg *Config, r Route) map[string]bool {
 	set := map[string]bool{}
 	for _, t := range r.Targets {
+		provider, _ := t.Split()
 		for _, proto := range cfg.Protocols(t) {
 			set[proto] = true
+			if proto == "responses" && cfg.Providers[provider].Endpoints[proto].Websocket {
+				set["responses.websocket"] = true
+			}
 		}
 	}
 	return set

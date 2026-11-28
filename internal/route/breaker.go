@@ -17,13 +17,16 @@ type Breakers struct {
 }
 
 // breaker is closed when openUntil is zero. Otherwise it is open until
-// openUntil, and half-open once that has passed; probing marks the one
+// openUntil, and half-open once that has passed; probe marks the one
 // request admitted in half-open state.
 type breaker struct {
 	failures  int
 	openUntil time.Time
-	probing   bool
+	probe     *Probe
 }
+
+// Probe identifies one half-open admission.
+type Probe struct{ endpoint string }
 
 // State is an endpoint's breaker state for display.
 type State struct {
@@ -50,20 +53,39 @@ func (b *Breakers) get(endpoint string) *breaker {
 // Admit reports whether an attempt to the endpoint may be dispatched now. A
 // closed breaker admits everyone; an open one admits no one until the
 // cooldown has passed, then admits exactly one probe and refuses everyone
-// else until that probe reports Success, Failure, or Abandon. probe tells
-// the caller it holds that probe, so only it calls Abandon.
-func (b *Breakers) Admit(endpoint string) (ok, probe bool) {
+// else until the probe is resolved. An ordinary admission returns a nil probe.
+func (b *Breakers) Admit(endpoint string) (ok bool, probe *Probe) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	br := b.get(endpoint)
 	switch {
 	case br.openUntil.IsZero():
-		return true, false
-	case br.probing || b.now().Before(br.openUntil):
-		return false, false
+		return true, nil
+	case br.probe != nil || b.now().Before(br.openUntil):
+		return false, nil
 	default:
-		br.probing = true
-		return true, true
+		br.probe = &Probe{endpoint: endpoint}
+		return true, br.probe
+	}
+}
+
+// FinishProbe closes the breaker on a successful probe. With no verdict it
+// releases the probe so another request can try immediately. Ordinary
+// admissions and superseded probes have no effect.
+func (b *Breakers) FinishProbe(probe *Probe, success bool) {
+	if probe == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	br := b.get(probe.endpoint)
+	if br.probe != probe {
+		return
+	}
+	if success {
+		*br = breaker{}
+	} else {
+		br.probe = nil
 	}
 }
 
@@ -73,44 +95,37 @@ func (b *Breakers) WouldAdmit(endpoint string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	br := b.get(endpoint)
-	return br.openUntil.IsZero() || !br.probing && !b.now().Before(br.openUntil)
+	return br.openUntil.IsZero() || br.probe == nil && !b.now().Before(br.openUntil)
 }
 
 // Success records a committed response: the breaker closes and the
 // consecutive failure counter resets.
-func (b *Breakers) Success(endpoint string) {
+func (b *Breakers) Success(endpoint string, probe *Probe) {
+	if probe != nil {
+		b.FinishProbe(probe, true)
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	*b.get(endpoint) = breaker{}
 }
 
 // Failure records a counted failure. A closed breaker opens when the counter
-// reaches the threshold. probe is the flag Admit returned for this attempt:
-// the probe's failure reopens the breaker for another cooldown, while a
-// failure of an attempt admitted earlier only counts and leaves the probe
-// in flight alone. A probe whose breaker a Success has closed meanwhile
-// counts like any other failure.
-func (b *Breakers) Failure(endpoint string, probe bool) {
+// reaches the threshold. The current probe's failure reopens the breaker
+// for another cooldown. Ordinary admissions and superseded probes count
+// toward the threshold and leave any current probe in flight.
+func (b *Breakers) Failure(endpoint string, probe *Probe) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	br := b.get(endpoint)
 	br.failures++
 	switch {
-	case probe && br.probing:
-		br.probing = false
+	case probe != nil && br.probe == probe:
+		br.probe = nil
 		br.openUntil = b.now().Add(b.cooldown)
 	case br.openUntil.IsZero() && br.failures >= b.threshold:
 		br.openUntil = b.now().Add(b.cooldown)
 	}
-}
-
-// Abandon records that a half-open probe ended without a verdict (the client
-// cancelled). The breaker stays open with its cooldown already elapsed, so
-// the next Admit probes again. It does nothing when no probe is in flight.
-func (b *Breakers) Abandon(endpoint string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.get(endpoint).probing = false
 }
 
 // State returns the current state of the endpoint's breaker.
@@ -135,7 +150,7 @@ func (b *Breakers) state(br *breaker) State {
 	switch {
 	case br.openUntil.IsZero():
 		return State{State: "closed", Failures: br.failures}
-	case br.probing || !b.now().Before(br.openUntil):
+	case br.probe != nil || !b.now().Before(br.openUntil):
 		return State{State: "half_open", Failures: br.failures}
 	default:
 		return State{State: "open", Failures: br.failures, OpenUntil: br.openUntil}

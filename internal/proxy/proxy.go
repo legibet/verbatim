@@ -5,6 +5,7 @@
 package proxy
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
@@ -42,9 +43,12 @@ type Handler struct {
 	// inflight counts forwarded requests against server.max_inflight. It
 	// lives here rather than in the runtime so that requests still running
 	// after a reload keep counting.
-	inflight  atomic.Int64
-	exchanges sync.WaitGroup // forwarded requests that have not yet recorded their row
-	mux       *http.ServeMux
+	inflight      atomic.Int64
+	draining      atomic.Bool    // shutdown persists across configuration swaps
+	exchanges     sync.WaitGroup // forwarded requests that have not yet recorded their row
+	mux           *http.ServeMux
+	socketContext context.Context // cancelled to cut every WebSocket
+	closeSockets  context.CancelCauseFunc
 }
 
 // runtime is everything the handler builds from one configuration. A reload
@@ -59,7 +63,13 @@ type runtime struct {
 	// transports holds each endpoint's transport, by config.EndpointName;
 	// endpoints with the same header_timeout share one, and with it their
 	// idle connections.
-	transports map[string]*http.Transport
+	transports   map[string]*http.Transport
+	socketClient *http.Client // nil unless an endpoint enables WebSocket
+	// retired is closed, by retire, when a newer configuration replaces this
+	// one or the gateway shuts down. A WebSocket accepted under it then
+	// closes as soon as it has no response in flight.
+	retired chan struct{}
+	retire  func()
 }
 
 // New builds the handler for o.Config.
@@ -69,6 +79,7 @@ func New(o Options) *Handler {
 		store: o.Store,
 		mux:   http.NewServeMux(),
 	}
+	h.socketContext, h.closeSockets = context.WithCancelCause(context.Background())
 	h.SetConfig(o.Config, o.Models)
 	h.pricing.Store(o.Pricing)
 
@@ -76,10 +87,9 @@ func New(o Options) *Handler {
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	})
 	h.mux.HandleFunc("GET /v1/models", h.listModels)
-	// Responses resource operations and the WebSocket transport (a GET on
-	// /v1/responses) are not supported (docs/forwarding.md).
+	h.mux.HandleFunc("GET /v1/responses", h.responsesSocket)
+	// Responses resource operations are not supported (docs/forwarding.md).
 	for _, pattern := range []string{
-		"GET /v1/responses",
 		"GET /v1/responses/{id}",
 		"DELETE /v1/responses/{id}",
 		"POST /v1/responses/{id}/cancel",
@@ -99,13 +109,15 @@ func New(o Options) *Handler {
 
 // SetConfig installs a configuration, validated by config.Load, and the model
 // lists built for it. Requests already running finish under the previous
-// one. Pins are kept; breaker state and upstream connections start afresh.
+// one, and so do the responses in flight on a WebSocket, which closes after
+// them. Pins are kept; breaker state and upstream connections start afresh.
 func (h *Handler) SetConfig(cfg *config.Config, mc *models.Cache) {
 	// A transport never asks for or decodes a content encoding, so the client
 	// gets the provider's bytes, and it is used directly rather than through
 	// a Client, so redirects are forwarded, not followed.
 	byTimeout := map[time.Duration]*http.Transport{}
 	transports := map[string]*http.Transport{}
+	var socketClient *http.Client
 	for name, p := range cfg.Providers {
 		for proto, e := range p.Endpoints {
 			d := e.HeaderTimeout.Std()
@@ -117,20 +129,51 @@ func (h *Handler) SetConfig(cfg *config.Config, mc *models.Cache) {
 				byTimeout[d] = t
 			}
 			transports[config.EndpointName(name, proto)] = byTimeout[d]
+			if e.Websocket && socketClient == nil {
+				socketClient = newSocketClient()
+			}
 		}
 	}
-	h.rt.Store(&runtime{
-		cfg:        cfg,
-		routes:     route.New(cfg),
-		rules:      affinity.NewRules(cfg.Affinity),
-		breakers:   route.NewBreakers(cfg.Breaker.FailureThreshold, cfg.Breaker.Cooldown.Std()),
-		models:     mc,
-		transports: transports,
+	retired := make(chan struct{})
+	old := h.rt.Swap(&runtime{
+		cfg:          cfg,
+		routes:       route.New(cfg),
+		rules:        affinity.NewRules(cfg.Affinity),
+		breakers:     route.NewBreakers(cfg.Breaker.FailureThreshold, cfg.Breaker.Cooldown.Std()),
+		models:       mc,
+		transports:   transports,
+		socketClient: socketClient,
+		retired:      retired,
+		retire:       sync.OnceFunc(func() { close(retired) }),
 	})
+	if old != nil {
+		old.retire()
+	}
 }
 
 // Config returns the configuration new requests are served with.
 func (h *Handler) Config() *config.Config { return h.rt.Load().cfg }
+
+// DrainWebSockets closes every WebSocket that has no response in flight, and
+// the others as their responses end. http.Server.Shutdown leaves upgraded
+// connections to the handler that took them.
+func (h *Handler) DrainWebSockets() {
+	h.draining.Store(true)
+	h.rt.Load().retire()
+}
+
+// CloseWebSockets cuts the WebSockets that are still open.
+func (h *Handler) CloseWebSockets() { h.closeSockets(errShutdown) }
+
+// acquireSlot reserves capacity before buffering an HTTP body or a WS message.
+func (h *Handler) acquireSlot(limit int) bool {
+	for n := h.inflight.Load(); n < int64(limit); n = h.inflight.Load() {
+		if h.inflight.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+	return false
+}
 
 // ServeHTTP tags every response with a request id, sends the protocol entry
 // points to the attempt loop, and everything else to the internal mux.

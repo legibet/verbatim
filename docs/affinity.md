@@ -24,6 +24,8 @@ The log stores only the SHA-256 of the key, never the value.
 
 A pin is keyed by (protocol, affinity key, client model name): one session touches several models and each is pinned separately, and the same key under two protocols has two pins because the candidates differ. Its value is a target (provider, upstream model).
 
+HTTP and WebSocket Responses share pins. Each WebSocket `response.create` derives its key from the handshake headers and its own body.
+
 The pin is **reserved at selection time**, not after success. A request that finds no pin atomically reserves one for the target it is about to try (the first in attempt order that its breaker would admit, since the others are skipped at dispatch), so the parallel first requests that agent clients fire at startup land on the same target. If the attempt fails over, the pin moves to the target that is finally committed. If the request fails entirely and nothing has been committed under this pin yet, the reservation is released; a pin that has served a committed response stays.
 
 Pins live in memory with LRU eviction and `affinity.ttl` expiry, refreshed on every use. They survive a configuration reload but not a restart. After a restart a session's next request re-pins by ordinary selection, and the client handles any resulting signature error (Claude Code strips earlier thinking and retries; other clients fail the turn).
@@ -35,15 +37,23 @@ Pins live in memory with LRU eviction and `affinity.ttl` expiry, refreshed on ev
 
 `count_tokens` and `search` follow an existing pin and never create or move one, so a search that fails over does not pull the conversation away from the upstream holding its prompt cache.
 
+On a WebSocket, `prefer` gives an eligible open connection precedence over a pin to another provider. In `strict` mode a pin among the candidates still determines the target. The first upstream event for the create commits the pin unless that event is `error` or `response.failed`. For HTTP, the pin commits with the response status and headers.
+
 ## Response ownership
 
-A Responses client can continue a conversation by reference instead of replaying it, with `previous_response_id`. That state exists only on the upstream that produced it, and no session key can identify it because the id is new on every turn. So verbatim records the id of every committed 2xx Responses `create` response (the response object's `id`; for streams, the first event carrying the response object) with the target that produced it, in the SQLite table `owned_responses`. The row is written synchronously, as soon as the id is seen and before those bytes reach the client, so a client cannot continue from an id verbatim has not yet recorded.
+A Responses client can continue a conversation by reference instead of replaying it, with `previous_response_id`. That state exists only on the upstream that produced it, and no session key can identify it because the id is new on every turn. verbatim records the response id and its target in the SQLite table `owned_responses`, shared by both transports. For HTTP it records the id from a committed 2xx create response as soon as the parser sees it. For WebSocket it records `response.id` before forwarding the event carrying it.
 
-A request that carries `previous_response_id` has its owner as the only candidate, and pins are neither looked up nor moved. The owner need not still be a target of the matched route, but its provider must still have an endpoint for the protocol; otherwise, and for an unknown id, the answer is 404 `unknown_response_id` rather than a guess. The owner's breaker still applies. Ownership rows follow `log.retention`.
+A request that carries `previous_response_id` must still match a route. Its only candidate is the recorded provider and upstream model, even if that target is no longer in the route. An unknown id or an owner without an endpoint for the requested transport yields 404 `unknown_response_id`. The owner's breaker still applies. Ownership rows follow `log.retention`.
+
+Owner continuations bypass pin selection. A WebSocket continuation refreshes the TTL of a live pin pointing to the same target when its first upstream event is neither `error` nor `response.failed`. An HTTP continuation leaves the pin's TTL alone.
 
 A `conversation` id is not such a reference. Conversations are created through the Conversations API, which verbatim does not serve, so it has no record of which upstream holds one. A request that carries `conversation` is routed like any other, and session affinity is what keeps it on one upstream.
 
 This is the one place verbatim keeps state beyond a cache. Any gateway that serves more than one Responses upstream needs it.
+
+### WebSocket continuations
+
+With `store: false`, an upstream may keep the response only on the connection that produced it. After a reconnect or upstream switch, the recorded owner still determines where the continuation goes. If the upstream returns `previous_response_not_found`, the client can resend its history.
 
 ## Open questions
 

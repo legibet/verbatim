@@ -2,7 +2,7 @@
 
 verbatim is a self-hosted, pass-through LLM API gateway. It forwards each request as-is to upstreams that natively speak the same protocol, changing only the URL, the API key, the model name, and whatever overrides you declare. Thinking signatures, encrypted reasoning, and prompt caches are kept intact.
 
-- Supports OpenAI Chat Completions, Responses, Images, and Anthropic Messages.
+- Supports OpenAI Chat Completions, Responses ([HTTP and WebSocket](docs/forwarding.md#responses-over-websocket)), Images, and Anthropic Messages.
 - Routes by model name (with glob patterns), priority tiers, and weighted or round-robin balancing.
 - Fails over automatically on upstream errors or timeouts, with a circuit breaker per endpoint.
 - Pins sessions to the same upstream by request field or prefix hash. Responses `previous_response_id` goes to the upstream that created it.

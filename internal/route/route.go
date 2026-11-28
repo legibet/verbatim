@@ -46,13 +46,16 @@ type tableTarget struct {
 	provider, model  string
 	priority, weight int
 	proto            protocol.ID
+	websocket        bool
 }
 
-// rrKey identifies one round-robin counter: per route, protocol, and tier.
+// WebSocket candidates are a subset of the HTTP tier. Equal sizes mean
+// identical membership, so only a filtered tier needs its own counter.
 type rrKey struct {
 	route    string
 	proto    protocol.ID
 	priority int
+	size     int
 }
 
 // New builds the table from a loaded, validated configuration.
@@ -67,7 +70,14 @@ func New(cfg *config.Config) *Table {
 		for _, tg := range r.Targets {
 			provider, _ := tg.Split()
 			for _, proto := range cfg.Protocols(tg) {
-				tr.targets = append(tr.targets, tableTarget{provider, tg.Model, tg.Priority, tg.Weight, protocol.ID(proto)})
+				tr.targets = append(tr.targets, tableTarget{
+					provider:  provider,
+					model:     tg.Model,
+					priority:  tg.Priority,
+					weight:    tg.Weight,
+					proto:     protocol.ID(proto),
+					websocket: cfg.Providers[provider].Endpoints[proto].Websocket,
+				})
 			}
 		}
 		t.routes = append(t.routes, tr)
@@ -81,12 +91,22 @@ func New(cfg *config.Config) *Table {
 // candidates are that route's targets filtered to proto, in configuration
 // order, with Model resolved by upstream.
 func (t *Table) Match(proto protocol.ID, clientModel string) (route string, cands []Candidate, ok bool) {
+	return t.match(proto, clientModel, false)
+}
+
+// MatchWebsocket finds the first matching route with a WebSocket-enabled
+// Responses endpoint and returns only the targets with that capability.
+func (t *Table) MatchWebsocket(clientModel string) (route string, cands []Candidate, ok bool) {
+	return t.match(protocol.Responses, clientModel, true)
+}
+
+func (t *Table) match(proto protocol.ID, clientModel string, websocket bool) (route string, cands []Candidate, ok bool) {
 	for _, r := range t.routes {
 		if !config.MatchGlob(r.pattern, clientModel) {
 			continue
 		}
 		for _, tg := range r.targets {
-			if tg.proto != proto {
+			if tg.proto != proto || (websocket && !tg.websocket) {
 				continue
 			}
 			cands = append(cands, Candidate{
@@ -122,6 +142,24 @@ func (r tableRoute) upstream(model, clientModel string) string {
 // probability proportional to weight, and round_robin rotates the tier from
 // a counter kept per (route, protocol, tier). cands is not modified.
 func (t *Table) Order(route string, proto protocol.ID, cands []Candidate) []Candidate {
+	return t.order(route, proto, cands, true)
+}
+
+// ConnectionOrder prefers the highest-ranked mapping on a reusable provider.
+// Only a selection that needs a new connection advances round robin.
+func (t *Table) ConnectionOrder(route string, proto protocol.ID, cands []Candidate, connected string) []Candidate {
+	if connected != "" && slices.ContainsFunc(cands, func(c Candidate) bool { return c.Provider == connected }) {
+		order := t.order(route, proto, cands, false)
+		for _, c := range order {
+			if c.Provider == connected {
+				return Front(order, c.TargetID)
+			}
+		}
+	}
+	return t.Order(route, proto, cands)
+}
+
+func (t *Table) order(route string, proto protocol.ID, cands []Candidate, advance bool) []Candidate {
 	sorted := slices.Clone(cands)
 	slices.SortStableFunc(sorted, func(a, b Candidate) int { return cmp.Compare(a.Priority, b.Priority) })
 
@@ -134,7 +172,7 @@ func (t *Table) Order(route string, proto protocol.ID, cands []Candidate) []Cand
 		tier := sorted[:n]
 		sorted = sorted[n:]
 		if t.balance[route] == "round_robin" {
-			out = append(out, t.rotate(rrKey{route, proto, tier[0].Priority}, tier)...)
+			out = append(out, t.rotate(rrKey{route, proto, tier[0].Priority, len(tier)}, tier, advance)...)
 		} else {
 			out = append(out, t.weighted(tier)...)
 		}
@@ -142,10 +180,12 @@ func (t *Table) Order(route string, proto protocol.ID, cands []Candidate) []Cand
 	return out
 }
 
-func (t *Table) rotate(k rrKey, tier []Candidate) []Candidate {
+func (t *Table) rotate(k rrKey, tier []Candidate, advance bool) []Candidate {
 	t.mu.Lock()
 	c := t.counters[k]
-	t.counters[k] = c + 1
+	if advance {
+		t.counters[k] = c + 1
+	}
 	t.mu.Unlock()
 	i := int(c % uint64(len(tier)))
 	return append(slices.Clone(tier[i:]), tier[:i]...)

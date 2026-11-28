@@ -1,14 +1,14 @@
 # Architecture
 
-verbatim is an HTTP gateway between LLM API clients and LLM API providers. It picks an upstream for each request, fails over before a response is committed, keeps a session on one upstream, and logs usage and cost. It never converts between API formats.
+verbatim is a gateway between LLM API clients and LLM API providers. It picks an upstream for each request, fails over before a response is committed, keeps a session on one upstream, and logs usage and cost. It never converts between API formats.
 
 ## Principles
 
 Every change is checked against these.
 
 1. **Zero format conversion.** A request is forwarded in the protocol it arrived in, to an endpoint that speaks that protocol natively. There is no internal message representation.
-2. **Pass through by default.** verbatim changes the authentication header, the model name, the destination URL, and whatever static overrides a provider declares. Everything else (unknown fields, dialect extensions, extra headers, query parameters, stream events) is forwarded byte for byte. An upstream response, success or error, reaches the client unchanged.
-3. **No hidden behavior.** Every change to a request is declared in the configuration file. There are no heuristics on hostnames, error text, or model names. Nothing is retried after a response has been committed to the client.
+2. **Pass through by default.** verbatim changes the authentication header, the model name, the destination URL, and whatever static overrides a provider declares. Everything else (unknown fields, dialect extensions, extra headers, query parameters, stream events) is forwarded byte for byte. HTTP responses, success or error, reach the client unchanged. Responses WebSocket mode uses a separate handshake on each side of the gateway. See [Forwarding](forwarding.md#responses-over-websocket).
+3. **No hidden behavior.** Every change to a request is declared in the configuration file. There are no heuristics on hostnames, error text, or model names. HTTP requests can fail over only before verbatim commits a response to the client. On a Responses WebSocket, failover happens only while verbatim dials an upstream, before it forwards the `response.create` that needed the dial.
 4. **Deterministic per target.** For a given configuration, client request, and chosen target, the forwarded request is a pure function of those three. Which target is chosen can vary; session affinity keeps a conversation on one. This is what Anthropic prompt caching and preserved thinking need: preserved thinking binds thinking-block signatures to the exact request prefix (`system`, `tools`, earlier `messages`) and rejects a later turn when that prefix changes.
 5. **Small.** One Go binary, one YAML file, one SQLite database, an embedded web UI.
 
@@ -26,10 +26,10 @@ The accepted cost: a client that speaks protocol P can only use endpoints that s
 - Per-user accounts, multiple client keys, quotas, billing, or a management UI. The web UI changes no configuration.
 - Request rewriting beyond provider overrides ([forwarding.md](forwarding.md)).
 - Load-aware or cost-aware scheduling. Routing uses static priority and weight.
-- Responses resource operations (`GET /v1/responses/{id}`, cancel, delete, input items, `background` polling, `/responses/compact`) and the Responses WebSocket transport. They return 404. Response ownership ([affinity.md](affinity.md)) is the basis for adding them.
+- Responses resource operations (`GET /v1/responses/{id}`, cancel, delete, input items, `background` polling, `/responses/compact`). They return 404. Response ownership ([affinity.md](affinity.md)) is the basis for adding them.
 - A Gemini `generateContent` entry point. Gemini models work through Google's OpenAI-compatible API as a `chat` endpoint.
 
-## Request lifecycle
+## HTTP request lifecycle
 
 ```
 client request
@@ -55,6 +55,8 @@ client request
 
 Failover is decided on the upstream status line and headers, before anything reaches the client. A client disconnect cancels the loop; it is not a provider failure and starts no further attempt. Routing, failover, and the breaker are in [routing.md](routing.md); pins and ownership in [affinity.md](affinity.md).
 
+See [Responses over WebSocket](forwarding.md#responses-over-websocket) for the WebSocket lifecycle.
+
 ## Packages
 
 ```
@@ -74,7 +76,7 @@ web/                   UI source, built into internal/ui/dist
 
 `internal/protocol` is the only package that knows protocol-specific JSON paths. It answers a fixed set of questions about a body (its model, whether it streams, its hash prefix, its continuation id, its usage) and contains no translation logic.
 
-## Forwarding machinery
+## HTTP forwarding machinery
 
 `internal/proxy` handles the whole exchange itself, without `httputil.ReverseProxy`.
 
@@ -83,16 +85,16 @@ web/                   UI source, built into internal/ui/dist
 - **Idle timer.** It runs only while a read from the upstream is waiting, so a slow client does not count against it. On expiry the upstream body is closed and the client connection aborted, logged as outcome `truncated`. It also bounds reading a failed attempt's body.
 - **Client cancel.** If the client leaves before anything is committed, the loop stops, the row is logged as 499 `client_cancelled`, and a pin this request reserved is released.
 
-Every data-plane response carries `x-verbatim-request-id`, the id `verbatim log <request_id>` looks up.
+Every data-plane HTTP response carries `x-verbatim-request-id`, the id `verbatim log <request_id>` looks up.
 
 ## State
 
-- **Configuration** is an immutable snapshot. A reload swaps it; running requests keep the one they started with.
+- **Configuration** is an immutable snapshot. A reload swaps it; running requests keep the one they started with. A WebSocket keeps the snapshot from its handshake until it [drains](forwarding.md#responses-over-websocket).
 - **Pins, breakers, round-robin counters** live in memory under mutexes. Pin reservation and half-open admission are compare-and-set under those mutexes. A restart loses them.
 - **Request log** lives in SQLite, written off the request path by one writer goroutine through a bounded channel ([usage-and-pricing.md](usage-and-pricing.md)). **Response ownership** is in the same database but written synchronously on the request path ([affinity.md](affinity.md#response-ownership)).
 - **Model lists and the price table** are caches, refreshed in the background.
 
-Shutdown waits 30 s for running requests, then closes connections, gives handlers up to 5 s to record their rows, and drains the log writer.
+Shutdown closes each WebSocket that has no response in flight and waits up to 30 s for running requests, including the responses in flight on WebSockets, before closing the remaining connections. It then gives handlers up to 5 s to record their rows and drains the log writer.
 
 ## Configuration
 
@@ -108,4 +110,4 @@ The running server reads the file again on `SIGHUP` or on the web UI's Reload co
 
 ## Dependencies
 
-Kept short: `tidwall/gjson` and `tidwall/sjson` for point access to JSON bodies, `modernc.org/sqlite` (pure Go, so the binary stays static), `gopkg.in/yaml.v3`, and `klauspost/compress/zstd` and `andybalholm/brotli` as decoders for the usage tee. Everything else is the standard library: `log/slog`, `net/http` pattern routing, `flag` with hand-written subcommand dispatch, `database/sql` with hand-written SQL and `user_version` migrations, `go:embed` for the UI.
+Kept short: `tidwall/gjson` and `tidwall/sjson` for point access to JSON bodies, `modernc.org/sqlite` (pure Go, so the binary stays static), `gopkg.in/yaml.v3`, `coder/websocket` for Responses WebSocket connections, and `klauspost/compress/zstd` and `andybalholm/brotli` as decoders for the usage tee. Everything else is the standard library: `log/slog`, `net/http` pattern routing, `flag` with hand-written subcommand dispatch, `database/sql` with hand-written SQL and `user_version` migrations, `go:embed` for the UI.

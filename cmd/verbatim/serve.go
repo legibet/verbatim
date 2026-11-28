@@ -180,12 +180,18 @@ func runServer(path string) error {
 	stop() // a second signal terminates immediately
 
 	slog.Info("shutting down, waiting for in-flight requests", "timeout", shutdownTimeout)
-	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	deadline := time.Now().Add(shutdownTimeout)
+	sctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
+	h.DrainWebSockets()
 	if err := srv.Shutdown(sctx); err != nil {
 		slog.Warn("in-flight requests did not finish in time; closing their connections", "err", err)
 		_ = srv.Close()
 	}
+	// Shutdown does not wait for WebSockets; the responses in flight on them
+	// get the rest of the same window.
+	h.Wait(time.Until(deadline))
+	h.CloseWebSockets()
 	// Close does not wait for handlers whose connections it cut; their rows
 	// must reach the store before it closes.
 	if !h.Wait(handlerDrainTimeout) {

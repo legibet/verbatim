@@ -65,9 +65,14 @@ func (p *Pins) lookup(k PinKey, now time.Time) *pin {
 		return nil
 	}
 	pn := e.Value.(*pin)
+	p.refresh(e, now)
+	return pn
+}
+
+func (p *Pins) refresh(e *list.Element, now time.Time) {
+	pn := e.Value.(*pin)
 	pn.expires = now.Add(p.ttl)
 	p.lru.MoveToFront(e)
-	return pn
 }
 
 // insert adds a pin for a key that has none, evicting the least recently
@@ -89,6 +94,20 @@ func (p *Pins) Get(k PinKey) (route.TargetID, bool) {
 		return pn.target, true
 	}
 	return route.TargetID{}, false
+}
+
+// RefreshMatching refreshes a live pin only if it already points to t.
+func (p *Pins) RefreshMatching(k PinKey, t route.TargetID) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
+	p.prune(now)
+	e := p.m[k]
+	if e == nil || e.Value.(*pin).target != t {
+		return false
+	}
+	p.refresh(e, now)
+	return true
 }
 
 // Reserve returns the existing pin for k if there is one (refreshing it);

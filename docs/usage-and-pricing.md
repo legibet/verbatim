@@ -17,6 +17,8 @@ A row records, beyond the obvious request fields:
 
 `count_tokens` rows carry `input_tokens`. `count_tokens` and `search` rows never count in usage aggregates or cost.
 
+Each WebSocket `response.create`, including a `generate: false` warmup, gets its own streaming `responses` row. The first logged row uses the upgrade's `x-verbatim-request-id`. For WebSocket rows, `ttfb_ms` measures time to the first upstream event for the create. An upstream `error` or `response.failed` event records `upstream_error_event` and replaces the row's 200 status if the event carries a status of 400 or higher. A response still pending when the socket closes is `client_cancelled` if the client disconnected and `truncated` otherwise.
+
 ## Usage extraction
 
 The tee ([forwarding.md](forwarding.md#the-response)) keeps the last usage object it sees in the committed response. In streams it comes from:

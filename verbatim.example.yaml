@@ -20,12 +20,17 @@ server:
                                     # or "x-api-key".
                                     # Optional on a loopback address; `check`
                                     # warns if it is missing elsewhere.
-  max_body_bytes: 33554432          # default 32 MiB; larger requests get 413
+  max_body_bytes: 33554432          # default 32 MiB. Larger HTTP bodies get 413.
+                                    # Also limits incoming WebSocket messages.
   max_inflight: 64                  # default; concurrent requests above this get 503
+                                    # WebSockets use slots for messages being read
+                                    # or forwarded and responses in flight.
   header_timeout: 60s               # default; waiting for upstream response headers
   idle_timeout: 120s                # default; upstream body inactivity before the
                                     # stream is cut (long prompts with big caches can
                                     # take over a minute to first byte: raise if needed)
+                                    # Also bounds WebSocket writes and upstream
+                                    # inactivity while a response is pending.
 
 # ---------------------------------------------------------------------------
 # providers: one upstream service each (a vendor's API, a relay), with one
@@ -49,7 +54,10 @@ providers:
     key: ${OPENAI_KEY}
     endpoints:                      # keyed by protocol: chat | responses | anthropic |
                                     # images
-      responses: {base_url: https://api.openai.com/v1}
+      responses:
+        base_url: https://api.openai.com/v1
+        # websocket: true           # Responses only, default false. Enable if the
+                                    # upstream supports WebSocket connections.
       chat: {base_url: https://api.openai.com/v1}
       images:                       # OpenAI Images API: JSON or multipart (only the
                                     # model field is ever rewritten)
@@ -98,7 +106,8 @@ providers:
       - set: {path: temperature, value: 1}
       # Not allowed: "model" or "stream" anywhere; with an anthropic endpoint also
       # anything under system/tools/messages (it would break preserved thinking);
-      # two overrides whose paths overlap; any override on a provider with an
+      # paths under top-level type or stream_id with WebSocket enabled; two
+      # overrides whose paths overlap; any override on a provider with an
       # images endpoint (an image request may be multipart).
     endpoints:
       chat: {base_url: https://relay.example/v1}
@@ -122,6 +131,9 @@ providers:
 # client's model name AND which has a target serving the request's protocol
 # (a Chat Completions request can only go to a chat endpoint, and so on;
 # verbatim never converts formats).
+# A Responses WebSocket request skips routes without a `websocket: true`
+# Responses target and uses only enabled targets in the selected route. Each
+# response.create on a socket is routed this way, by its own model.
 #
 # A target `provider: x` serves every protocol x has an endpoint for;
 # `provider: x.chat` serves chat only. A route listing whole providers takes

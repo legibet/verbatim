@@ -113,6 +113,42 @@ func TestMatchKeepsPriorityAndWeight(t *testing.T) {
 	}
 }
 
+func TestMatchWebsocket(t *testing.T) {
+	cfg := testConfig()
+	cfg.Providers["ws"] = config.Provider{Endpoints: map[string]config.Endpoint{
+		"responses": {Websocket: true},
+		"chat":      {},
+	}}
+	cfg.Routes = []config.Route{
+		{Model: "gpt-6", Targets: []config.Target{{Provider: "oa.responses"}, {Provider: "ws.chat"}}},
+		{Model: "gpt-*", Targets: []config.Target{
+			{Provider: "oa.responses", Priority: 1, Weight: 1},
+			{Provider: "ws", Model: "vendor/gpt-*", Priority: 3, Weight: 2},
+			{Provider: "ws.responses", Model: "backup", Priority: 2, Weight: 4},
+		}},
+		{Model: "both", Targets: []config.Target{{Provider: "oa"}}},
+	}
+	tab := New(cfg)
+
+	pattern, cands, ok := tab.MatchWebsocket("gpt-6")
+	want := []Candidate{
+		{TargetID: TargetID{"ws", "vendor/gpt-6"}, Priority: 3, Weight: 2},
+		{TargetID: TargetID{"ws", "backup"}, Priority: 2, Weight: 4},
+	}
+	if !ok || pattern != "gpt-*" || !slices.Equal(cands, want) {
+		t.Fatalf("MatchWebsocket = %q, %v, %t, want gpt-*, %v, true", pattern, cands, ok, want)
+	}
+	if pattern, cands, ok := tab.MatchWebsocket("both"); ok || pattern != "" || cands != nil {
+		t.Fatalf("MatchWebsocket on HTTP-only model = %q, %v, %t", pattern, cands, ok)
+	}
+	if pattern, cands, ok := tab.Match(protocol.Responses, "gpt-6"); !ok || pattern != "gpt-6" || !slices.Equal(ids(cands), []TargetID{{"oa", "gpt-6"}}) {
+		t.Fatalf("Match over HTTP = %q, %v, %t", pattern, cands, ok)
+	}
+	if pattern, cands, ok := tab.Match(protocol.Responses, "gpt-8"); !ok || pattern != "gpt-*" || !slices.Equal(ids(cands), []TargetID{{"oa", "gpt-8"}, {"ws", "vendor/gpt-8"}, {"ws", "backup"}}) {
+		t.Fatalf("Match over HTTP with mixed endpoints = %q, %v, %t", pattern, cands, ok)
+	}
+}
+
 func TestOrderRoundRobin(t *testing.T) {
 	tab := New(testConfig())
 	_, cands, _ := tab.Match(protocol.Chat, "rr")
@@ -135,6 +171,22 @@ func TestOrderRoundRobin(t *testing.T) {
 	other := []Candidate{{TargetID: TargetID{"x", "m"}, Priority: 1}, {TargetID: TargetID{"y", "m"}, Priority: 1}}
 	if got := tab.Order("rr", protocol.Anthropic, other); got[0].Provider != "x" {
 		t.Fatalf("anthropic counter not independent: %v", ids(got))
+	}
+}
+
+func TestRoundRobinWithWebSocketSubset(t *testing.T) {
+	tab := New(testConfig())
+	all := []Candidate{
+		{Provider: "a"}, {Provider: "b"}, {Provider: "c"}, {Provider: "d"},
+	}
+	ws := []Candidate{all[0], all[2]}
+	for i, want := range all {
+		if got := tab.Order("rr", protocol.Responses, all)[0]; got != want {
+			t.Fatalf("HTTP selection %d = %s, want %s", i, got.Provider, want.Provider)
+		}
+		if got := tab.Order("rr", protocol.Responses, ws)[0]; got != ws[i%len(ws)] {
+			t.Fatalf("WebSocket selection %d = %s, want %s", i, got.Provider, ws[i%len(ws)].Provider)
+		}
 	}
 }
 

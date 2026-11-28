@@ -20,6 +20,18 @@ A target names a provider and serves every protocol that provider has an endpoin
 
 A target's `model` is the upstream name, defaulting to the client's name. It may contain one `*` when the route pattern has exactly one, and that `*` becomes what the pattern's `*` matched: under `gpt-*`, `model: openai/gpt-*` sends `gpt-6.1-sol` as `openai/gpt-6.1-sol`. Names that differ in any other way get an exact-name route with the upstream name written out. There is no provider-level name mapping and no regex rewriting.
 
+## Responses WebSocket routing
+
+Each `response.create` matches a route by its own model. Route matching and candidate selection consider only Responses endpoints with `websocket: true` (off by default).
+
+A socket forwards to one upstream connection at a time. An existing connection goes first if its provider is among the candidates and its breaker admits the create, subject to [response ownership and strict affinity](affinity.md). The create still uses the selected target's model mapping. Considering the existing connection first leaves the round-robin counters untouched.
+
+Within a route's priority tier, WebSocket selection uses its own round-robin counter if only some of the HTTP targets are eligible, and shares the HTTP counter if all are eligible.
+
+If selection needs another provider while a response is in flight, the create gets 409 `socket_busy`. Between responses verbatim can dial another provider and replaces the existing connection only after a successful handshake.
+
+Only handshakes fail over, using the [HTTP rules](#failover) plus HTTP 426. Each endpoint is dialed at most once per create. A forwarded create is never replayed.
+
 ## Attempt order
 
 From the matched route's targets for this protocol:
@@ -33,7 +45,7 @@ A tier is exhausted before the next is touched. (new-api, by contrast, steps dow
 
 ## Failover
 
-Before anything is committed to the client, these end the attempt and move to the next candidate:
+For HTTP, these end the attempt and move to the next candidate before anything is committed to the client:
 
 - No response headers: connection, TLS, or DNS failure, or the endpoint's `header_timeout`.
 - 408, 409, 425, 429, 500, 502, 503, 504, 529.
@@ -52,13 +64,15 @@ The body of an abandoned attempt is read (bounded by `server.idle_timeout` and 1
 
 ## Circuit breaker
 
-One breaker per endpoint. Only signals that the endpoint as a whole is unhealthy count: no response headers, 429, 500, 502, 503, 504, 529. A 401, 403, 404, or `failover_on` status fails over this request without counting, because it is as likely to concern one model, one key's entitlement, or one operation (Ollama serves Messages but not `count_tokens`; most relays do not serve `search`). A 408, 409, or 425 fails over without counting as well. `count_tokens` and `search` never count, whatever their status.
+One breaker per endpoint. HTTP and WebSocket share the Responses endpoint's breaker. Only signals that the endpoint as a whole is unhealthy count: no response headers, 429, 500, 502, 503, 504, 529. A 401, 403, 404, or `failover_on` status fails over this request without counting, because it is as likely to concern one model, one key's entitlement, or one operation (Ollama serves Messages but not `count_tokens`; most relays do not serve `search`). A 408, 409, or 425 fails over without counting as well. `count_tokens` and `search` never count, whatever their status.
 
 `breaker.failure_threshold` consecutive counted failures open the breaker for `breaker.cooldown`. After the cooldown exactly one request is admitted (half-open). A committed primary response closes the breaker and resets the counter; a counted failure reopens it for another cooldown. Any other end of the probe (a non-counted status, a client cancel, an auxiliary operation) leaves the breaker open with its cooldown elapsed, so the next request probes again.
 
+WebSocket dials use the same failure counting, and a successful handshake resets the breaker. Reusing an existing connection also requires breaker admission. An admitted half-open create closes the breaker when it reaches a terminal event without an upstream error. An error or disconnect releases the probe so another request can try it. Upstream events and disconnects after the handshake add no counted failures.
+
 ## Exhaustion
 
-When every candidate has failed or been skipped:
+For HTTP, when every candidate has failed or been skipped:
 
 - If the last attempted target got an upstream response, that response goes to the client unchanged. A single-provider route whose key is rejected shows the client the provider's own 401, not a synthetic 502. The body was buffered up to 1 MiB; a longer one is cut there and logged as `truncated`.
 - Otherwise verbatim answers 502 in the native error format, listing each candidate as `provider: error` (skipped ones as `breaker open`).
@@ -73,7 +87,7 @@ Clients fill their model pickers from `GET /v1/models`, so the listing has to be
 - A pattern route with `discover: true` (the default) lists the client names behind the ids its targets' endpoints report. For a target without `model`, an id matching the pattern is the name. For a target whose `model` has a `*`, an id matching that `model` maps back through the `*`: under `gpt-*` with `model: openai/gpt-*`, the listed `openai/gpt-7` becomes `gpt-7`. Targets with a `*`-less `model` are skipped, since such a name says nothing about which client names lead to it. Each name is then kept only if routing would actually send it to this route; otherwise an earlier route owns it.
 - A pattern route with `discover: false` lists nothing.
 
-Names are deduplicated, first occurrence wins. Each entry carries the union of the fields OpenAI and Anthropic clients read, so either parser accepts the response. A listed name is not a promise that every protocol can serve it.
+Discovery includes names reachable through either the HTTP or WebSocket Responses route. Names are deduplicated, first occurrence wins. Each entry carries the union of the fields OpenAI and Anthropic clients read, so either parser accepts the response. A listed name is not a promise that every protocol can serve it.
 
 Every endpoint that an exact-name or discovering route reaches is fetched. The web UI also uses the lists to show which targets list their upstream model. Each list comes from `{base_url}` plus the protocol's model-list suffix, following next-page cursors (`has_more`, `last_id` → `after_id`) up to 10 pages. Lists are cached per endpoint for `models.cache_ttl`, fetched in the background at startup and after a reload, and refreshed when stale. A failed fetch keeps the previous list and retries every minute (or every `cache_ttl`, if shorter); it warns when an endpoint starts failing and logs once when it recovers, so an endpoint without a model list (DeepSeek's Anthropic endpoint returns 404) warns once per start. `/v1/models` reads the cache and never waits on a refresh, except during the first round after startup or a reload, bounded by `models.timeout`, so an early client does not get an empty list. `/v1/models` requires the client key like any other `/v1` path.
 

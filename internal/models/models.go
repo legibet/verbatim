@@ -222,7 +222,8 @@ type Listed struct {
 }
 
 // Served is one protocol of a listed name: its route and the candidates
-// whose endpoint lists their upstream model.
+// whose endpoint lists their upstream model. Responses uses the WebSocket
+// route when the HTTP route provides no listed candidates.
 type Served struct {
 	Protocol protocol.ID
 	Route    string
@@ -235,8 +236,8 @@ type Served struct {
 // matches the pattern for a target without a model, or the pattern with its
 // '*' replaced by what the target model's '*' matched in the id. Targets with
 // a literal model contribute nothing. A discovered name is kept only if
-// routing would send it to this route for that endpoint's protocol. A name is
-// listed once, where it first occurs.
+// routing would send it to this route for that endpoint's protocol and
+// transport. A name is listed once, where it first occurs.
 //
 // For each protocol whose route lists names, a name carries the candidates
 // whose endpoint lists their upstream model. A protocol without one is left
@@ -288,6 +289,7 @@ func (c *Cache) Names(ctx context.Context) []Listed {
 			}
 			provider, _ := t.Split()
 			for _, proto := range c.cfg.Protocols(t) {
+				websocket := proto == string(protocol.Responses) && c.cfg.Providers[provider].Endpoints[proto].Websocket
 				for _, id := range lists[config.EndpointName(provider, proto)] {
 					name := id
 					if t.Model == "" {
@@ -304,8 +306,12 @@ func (c *Cache) Names(ctx context.Context) []Listed {
 					if name == "" { // no request can name it
 						continue
 					}
-					if owner, _, ok := c.routes.Match(protocol.ID(proto), name); ok && owner == r.Model {
+					if owner, _, _ := c.routes.Match(protocol.ID(proto), name); owner == r.Model {
 						add(name)
+					} else if websocket {
+						if owner, _, _ := c.routes.MatchWebsocket(name); owner == r.Model {
+							add(name)
+						}
 					}
 				}
 			}
@@ -313,14 +319,17 @@ func (c *Cache) Names(ctx context.Context) []Listed {
 	}
 	for i := range out {
 		for _, proto := range protocol.All {
-			owner, cands, ok := c.routes.Match(proto.ID(), out[i].Name)
-			if !ok || !listingRoutes[owner] {
-				continue
+			id := proto.ID()
+			owner, cands, _ := c.routes.Match(id, out[i].Name)
+			s := Served{Protocol: id, Route: owner}
+			if listingRoutes[owner] {
+				s.Targets = listedTargets(id, cands, lists)
 			}
-			s := Served{Protocol: proto.ID(), Route: owner}
-			for _, cand := range cands {
-				if slices.Contains(lists[config.EndpointName(cand.Provider, string(proto.ID()))], cand.Model) {
-					s.Targets = append(s.Targets, cand)
+			if id == protocol.Responses && len(s.Targets) == 0 {
+				owner, cands, _ = c.routes.MatchWebsocket(out[i].Name)
+				if listingRoutes[owner] {
+					s.Route = owner
+					s.Targets = listedTargets(id, cands, lists)
 				}
 			}
 			if len(s.Targets) > 0 {
@@ -329,6 +338,16 @@ func (c *Cache) Names(ctx context.Context) []Listed {
 		}
 	}
 	return out
+}
+
+func listedTargets(proto protocol.ID, cands []route.Candidate, lists map[string][]string) []route.Candidate {
+	var targets []route.Candidate
+	for _, cand := range cands {
+		if slices.Contains(lists[config.EndpointName(cand.Provider, string(proto))], cand.Model) {
+			targets = append(targets, cand)
+		}
+	}
+	return targets
 }
 
 // State is an endpoint's cached list as of its last fetch.

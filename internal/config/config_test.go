@@ -142,6 +142,51 @@ func mustParse(t *testing.T, src string) (*Config, []Warning) {
 	return cfg, warns
 }
 
+func TestWebsocketEndpoint(t *testing.T) {
+	src := `
+providers:
+  http:
+    key: k
+    endpoints:
+      responses: {base_url: https://example.com/v1}
+    overrides:
+      - delete: type
+  ws:
+    key: k
+    endpoints:
+      responses: {base_url: https://example.com/v1, websocket: true}
+    overrides:
+      - delete: metadata.type
+routes:
+  - model: "m*"
+    targets: [{provider: http}]
+  - model: m
+    targets: [{provider: ws.responses}]
+`
+	cfg, warns := mustParse(t, src)
+	if cfg.Providers["http"].Endpoints["responses"].Websocket || !cfg.Providers["ws"].Endpoints["responses"].Websocket {
+		t.Fatal("expected only ws.responses to enable WebSocket")
+	}
+	if len(warns) != 0 {
+		t.Fatalf("expected exact route to be reachable over WebSocket, got warnings: %v", warns)
+	}
+
+	for _, tt := range []struct {
+		name, old, replacement, want string
+	}{
+		{"chat", "      responses: {base_url: https://example.com/v1}", "      chat: {base_url: https://example.com/v1, websocket: true}", "providers.http.endpoints.chat.websocket: can only be enabled on a responses endpoint"},
+		{"delete type", "- delete: metadata.type", "- delete: ':type'", `providers.ws.overrides[0].delete: ":type": WebSocket envelope`},
+		{"set stream_id", "- delete: metadata.type", "- set: {path: stream_id.child, value: value}", `providers.ws.overrides[0].set.path: "stream_id.child": WebSocket envelope`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, _, err := Parse([]byte(strings.Replace(src, tt.old, tt.replacement, 1)), "test.yaml")
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Parse error = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestFullExample(t *testing.T) {
 	for _, v := range []string{"VERBATIM_KEY", "OPENAI_KEY", "MOONSHOT_KEY", "OPENROUTER_KEY", "RELAY_A_KEY"} {
 		t.Setenv(v, "secret-"+v)

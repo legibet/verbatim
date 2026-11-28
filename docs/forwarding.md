@@ -10,13 +10,14 @@ The protocol and operation come from the request path. verbatim never looks at t
 |---|---|---|
 | `chat` | `create` | `POST /v1/chat/completions` |
 | `responses` | `create` | `POST /v1/responses` |
+| `responses` | `create` | `GET /v1/responses` with a WebSocket upgrade |
 | `responses` | `search` | `POST /v1/alpha/search` |
 | `anthropic` | `create` | `POST /v1/messages` |
 | `anthropic` | `count_tokens` | `POST /v1/messages/count_tokens` |
 | `images` | `generate` | `POST /v1/images/generations` |
 | `images` | `edit` | `POST /v1/images/edits` |
 
-The model is always the body's `model`; for a multipart image edit, the `model` form field.
+For HTTP requests, the model is the body's `model` or the `model` form field in a multipart image edit. On a Responses WebSocket, each `response.create` message carries its own `model`.
 
 `create`, `generate`, and `edit` are primary operations: they are priced, create and move pins, and feed the breaker. `count_tokens` and `search` are auxiliary: they serve a session's primary requests, follow an existing pin without creating or moving one, never feed the breaker, and are not priced or counted in usage.
 
@@ -31,12 +32,28 @@ Other paths:
 | `GET /v1/models` | Listing assembled from the configuration and provider model lists ([routing.md](routing.md#model-listing)) |
 | `/ui/`, `/ui/api/*` | Web UI ([web-ui.md](web-ui.md)) |
 | `GET /healthz` | 200 `{"ok":true}` |
-| Responses resource operations, WebSocket upgrades | 404 in Responses format, code `unsupported_operation` |
+| `GET /v1/responses` without a WebSocket upgrade, Responses resource operations | 404 in Responses format, code `unsupported_operation` |
 | anything else | 404, plain JSON error |
 
 ## Client authentication
 
 When `server.api_key` is set, a request must carry it in `Authorization: Bearer <key>` or `x-api-key`; either match is enough. When it is unset every request is accepted, and `check` warns unless `server.listen` is a loopback address.
+
+## Responses over WebSocket
+
+Set `websocket: true` on a `responses` endpoint that accepts WebSockets. In Codex, set `supports_websockets = true` on the provider pointing to verbatim. If no endpoint opts in, an authenticated upgrade receives HTTP 426 so Codex can use HTTP.
+
+verbatim sends its own `101 Switching Protocols` before it knows the model or dials an upstream. It sets `X-Codex-Websocket-Max-Message-Bytes` to `server.max_body_bytes` for Codex. The upstream dial uses the same endpoint, query, header overrides, and credentials as HTTP, with a separate WebSocket handshake bounded by the endpoint's `header_timeout`.
+
+Each `response.create`, including a `generate: false` warmup, gets its target's model mapping and provider overrides. Other messages, including Codex's `response.interrupt` and upstream errors, pass through unchanged once the upstream is connected. See [routing and failover](routing.md#responses-websocket-routing).
+
+After the upgrade, gateway request errors use Responses events such as `{"type":"error","status":404,"error":{"type":"verbatim_error","code":"no_route","message":"..."}}`. The event includes the message's `stream_id` when available.
+
+An idle socket takes no `max_inflight` slot. Reading and forwarding a client message takes one slot, and a forwarded create keeps it until the upstream sends its terminal event or the socket closes. At capacity, text control messages up to 8 KiB can still reach an active turn. Other messages receive `too_many_inflight`. Client messages are bounded by `max_body_bytes` and upstream messages by the larger of that limit and 32 MiB.
+
+`idle_timeout` limits each write in either direction and upstream silence while a response is pending, including the wait for the first message. Either timeout ends the socket. A socket waiting between turns has no gateway idle deadline.
+
+On reload or shutdown, idle sockets close with status 1001. Sockets with responses in flight reject new creates, still forward controls, and close with 1001 after delivering the remaining terminal events. New connections after a reload use the new configuration. Shutdown also rejects upgrades and cuts remaining sockets at the [shutdown deadline](architecture.md#state).
 
 ## The upstream request
 
@@ -60,6 +77,7 @@ Paths are plain dotted paths (`\` escapes a dot, a leading `:` makes a segment a
 The validator rejects:
 
 - `model` or `stream` at any depth: they drive routing and the usage parser.
+- Top-level `type` and `stream_id` on a provider with WebSocket enabled. These fields belong to the WebSocket event envelope.
 - Any path under `system`, `tools`, or `messages` on a provider with an `anthropic` endpoint: that would change the preserved-thinking prefix. Static edits elsewhere are identical on every turn and do not.
 - Two paths that overlap (one a prefix of the other), so the result does not depend on ordering mistakes.
 - Any override on a provider with an `images` endpoint. An image request may be multipart, which JSON edits cannot address, and an override that applies to some of a provider's requests and not others would be hidden behavior. Put the image endpoint in a provider of its own.
@@ -90,10 +108,14 @@ Errors verbatim generates itself use the inbound protocol's native shape so SDKs
 | `unauthenticated` | 401 | client key missing or wrong |
 | `no_model` | 400 | body has no string `model` |
 | `no_route` | 404 | no route serves this model and protocol |
-| `unknown_response_id` | 404 | `previous_response_id` has no recorded owner, or the owner's provider no longer serves the protocol |
-| `unsupported_operation` | 404 | Responses resource operations, WebSocket |
+| `unknown_response_id` | 404 | `previous_response_id` has no recorded owner, or the owner's provider no longer serves the protocol (over WebSocket: has no WebSocket endpoint) |
+| `unsupported_operation` | 404 or 426 | 404 for Responses resource operations or plain `GET /v1/responses`, 426 for an upgrade when no Responses endpoint opts in |
 | `body_too_large` | 413 | above `server.max_body_bytes` |
 | `too_many_inflight` | 503 | above `server.max_inflight` |
 | `all_upstreams_failed` | 502 | every candidate failed and the last attempt got no upstream response |
 | `all_upstreams_open` | 502 | every candidate skipped by an open breaker |
+| `upstream_handshake_failed` | the upstream's | WebSocket only. The last attempted handshake returned an HTTP error. The message includes up to 1 KiB of the upstream body when available. |
+| `invalid_request` | 400 | WebSocket only: a message other than `response.create` arrived before the socket had an upstream connection |
+| `socket_busy` | 409 | WebSocket only: a `response.create` needs another upstream connection while a response is in flight |
+| `gateway_draining` | 503 | a WebSocket upgrade during shutdown, or a new create on a socket draining after reload or shutdown |
 | `internal_error` | 500 | the ownership lookup failed |

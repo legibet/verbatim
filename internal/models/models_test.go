@@ -205,6 +205,51 @@ routes:
 	}
 }
 
+func TestNamesDiscoversResponsesWebsocket(t *testing.T) {
+	httpOnly := newProvider(t, map[string]string{"": openai("gpt-http", "gpt-both")})
+	websocket := newProvider(t, map[string]string{"": openai("ws/gpt-socket", "ws/gpt-both")})
+	shadowed := newProvider(t, map[string]string{"": openai("gpt-shadowed")})
+	cfg, _, err := config.Parse([]byte(fmt.Sprintf(`
+providers:
+  http: {key: k, endpoints: {responses: {base_url: %s}}}
+  socket: {key: k, endpoints: {responses: {base_url: %s, websocket: true}}}
+  shadowed: {key: k, endpoints: {responses: {base_url: %s}}}
+routes:
+  - model: "gpt-*"
+    targets: [{provider: http}]
+  - model: "*"
+    targets: [{provider: shadowed}, {provider: socket, model: "ws/*"}]
+`, httpOnly.URL, websocket.URL, shadowed.URL)), "test.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := New(cfg, time.Minute, time.Second)
+	c.Refresh(t.Context())
+	listed := c.Names(t.Context())
+	var got []string
+	for _, l := range listed {
+		got = append(got, l.Name)
+	}
+	if want := []string{"gpt-http", "gpt-both", "gpt-socket"}; !slices.Equal(got, want) {
+		t.Fatalf("Names() = %v, want %v", got, want)
+	}
+	for _, want := range []struct {
+		index                     int
+		route, provider, upstream string
+	}{
+		{1, "gpt-*", "http", "gpt-both"},
+		{2, "*", "socket", "ws/gpt-socket"},
+	} {
+		l := listed[want.index]
+		if len(l.Served) != 1 || l.Served[0].Protocol != "responses" || l.Served[0].Route != want.route ||
+			len(l.Served[0].Targets) != 1 || l.Served[0].Targets[0].Provider != want.provider ||
+			l.Served[0].Targets[0].Model != want.upstream {
+			t.Errorf("Names() %s: served = %+v, want responses %s %s:%s", l.Name, l.Served, want.route, want.provider, want.upstream)
+		}
+	}
+}
+
 func TestNamesSkipsEmptyName(t *testing.T) {
 	// Under "*" with model "local/*", the listed "local/" maps back to "".
 	p := newProvider(t, map[string]string{"": openai("local/", "local/llama3")})
