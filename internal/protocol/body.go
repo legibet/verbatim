@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -14,7 +15,7 @@ import (
 // that carry the model name and the stream flag in the JSON body.
 type bodyModel struct{}
 
-func (bodyModel) ModelFromBody(body []byte, _ string) (string, error) {
+func (bodyModel) Model(_ string, body []byte, _ string) (string, error) {
 	m := gjson.GetBytes(body, "model")
 	switch {
 	case !m.Exists():
@@ -35,7 +36,7 @@ func (bodyModel) SetModel(body []byte, _, model string) ([]byte, error) {
 	return out, nil
 }
 
-func (bodyModel) Stream(body []byte, _ string) bool {
+func (bodyModel) Stream(_ string, body []byte, _ string) bool {
 	return gjson.GetBytes(body, "stream").Type == gjson.True
 }
 
@@ -81,26 +82,38 @@ func openAIModelsPath(after string) string {
 	return "/models?after_id=" + url.QueryEscape(after)
 }
 
-// ModelList reads one page of an OpenAI- or Anthropic-style model list: ids
-// from data[].id, and as the next cursor the last_id when has_more is true
-// (Anthropic always pages, OpenAI-compatible relays sometimes). ids is nil
-// when the body is not such a list, and non-nil (possibly empty) when it is.
+// ModelList reads one page of a provider's model list. An OpenAI- or
+// Anthropic-style list has its ids in data[].id, and as the next cursor the
+// last_id when has_more is true (Anthropic always pages, OpenAI-compatible
+// relays sometimes). A Gemini-style list has them in models[].name, as
+// "models/{id}" from Google and as the bare id from some relays, and its next
+// cursor in nextPageToken. ids is nil when the body is neither, and non-nil
+// (possibly empty) when it is a list.
 func ModelList(body []byte) (ids []string, next string) {
 	if !gjson.ValidBytes(body) {
 		return nil, ""
 	}
-	list := gjson.GetBytes(body, "data")
+	root := gjson.ParseBytes(body)
+	ids = []string{}
+	if list := root.Get("data"); list.IsArray() {
+		for _, m := range list.Array() {
+			if id := m.Get("id"); id.Type == gjson.String && id.Str != "" {
+				ids = append(ids, id.Str)
+			}
+		}
+		if root.Get("has_more").Type == gjson.True {
+			next = root.Get("last_id").Str
+		}
+		return ids, next
+	}
+	list := root.Get("models")
 	if !list.IsArray() {
 		return nil, ""
 	}
-	ids = []string{}
 	for _, m := range list.Array() {
-		if id := m.Get("id"); id.Type == gjson.String && id.Str != "" {
-			ids = append(ids, id.Str)
+		if id := strings.TrimPrefix(m.Get("name").Str, "models/"); id != "" {
+			ids = append(ids, id)
 		}
 	}
-	if gjson.GetBytes(body, "has_more").Type == gjson.True {
-		next = gjson.GetBytes(body, "last_id").Str
-	}
-	return ids, next
+	return ids, root.Get("nextPageToken").Str
 }

@@ -328,6 +328,7 @@ providers:
       responses: {base_url: "https://x/v1"}
       anthropic: {base_url: "https://x/anthropic"}
       images: {base_url: "https://x/v1"}
+      gemini: {base_url: "https://x"}
   q:
     key: k
     endpoints:
@@ -336,7 +337,7 @@ routes:
   - model: m
     targets: [{provider: p}]
 `)
-	for proto, want := range map[string]string{"chat": "bearer", "responses": "bearer", "anthropic": "x-api-key", "images": "bearer"} {
+	for proto, want := range map[string]string{"chat": "bearer", "responses": "bearer", "anthropic": "x-api-key", "images": "bearer", "gemini": "x-goog-api-key"} {
 		if got := cfg.Providers["p"].Endpoints[proto].Auth; got != want {
 			t.Errorf("%s auth = %q, want %q", proto, got, want)
 		}
@@ -547,7 +548,7 @@ func TestValidation(t *testing.T) {
 		{"fragment in base_url", endpoint("chat", "base_url: \"https://x/v1#f\""), "providers.p.endpoints.chat.base_url: must not contain"},
 		{"missing key", provider("    endpoints:\n      chat: {base_url: \"https://x/v1\"}\n"), "providers.p.key: required unless every endpoint's auth is none"},
 		{"missing key, one endpoint keyless", provider("    endpoints:\n      chat: {base_url: \"https://x/v1\", auth: none}\n      anthropic: {base_url: \"https://x\"}\n"), "providers.p.key: required unless every endpoint's auth is none"},
-		{"bad auth", endpoint("chat", "base_url: \"https://x/v1\", auth: basic"), `providers.p.endpoints.chat.auth: must be one of bearer, x-api-key, none, got "basic"`},
+		{"bad auth", endpoint("chat", "base_url: \"https://x/v1\", auth: basic"), `providers.p.endpoints.chat.auth: must be one of bearer, x-api-key, x-goog-api-key, none, got "basic"`},
 		{"negative header_timeout", endpoint("chat", "base_url: \"https://x/v1\", header_timeout: -1s"), "providers.p.endpoints.chat.header_timeout: must be greater than 0"},
 		{"bad header name", provider(chat + "    headers:\n      \"bad header\": x\n"), "providers.p.headers.bad header: not a valid header name"},
 		{"managed header", provider(chat + "    headers:\n      content-length: \"5\"\n"), "providers.p.headers.content-length: managed by verbatim"},

@@ -19,7 +19,7 @@ func (chatProtocol) Match(method, path string) (Operation, bool) {
 	return "", false
 }
 
-func (chatProtocol) Suffix(Operation) string { return "/chat/completions" }
+func (chatProtocol) Suffix(Operation, string, string) string { return "/chat/completions" }
 
 func (chatProtocol) ModelsPath(after string) string { return openAIModelsPath(after) }
 
@@ -86,7 +86,7 @@ func valueOr0(p *int64) int64 {
 	return *p
 }
 
-func (chatProtocol) ErrorBody(code, msg string) []byte { return openAIErrorBody(code, msg) }
+func (chatProtocol) ErrorBody(_ int, code, msg string) []byte { return openAIErrorBody(code, msg) }
 
 // openAIErrorBody is the error shape of Chat Completions and Responses.
 func openAIErrorBody(code, msg string) []byte {

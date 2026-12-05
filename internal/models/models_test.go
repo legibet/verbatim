@@ -272,6 +272,44 @@ routes:
 	}
 }
 
+// A Gemini list is paged by pageToken, names its models "models/{id}", and
+// is asked for with the key in x-goog-api-key.
+func TestFetchGeminiList(t *testing.T) {
+	var keys []string
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keys = append(keys, r.Header.Get("X-Goog-Api-Key")+r.Header.Get("Authorization"))
+		switch {
+		case r.URL.Path != "/v1beta/models":
+			w.WriteHeader(404)
+		case r.URL.Query().Get("pageToken") == "":
+			io.WriteString(w, `{"models":[{"name":"models/gemini-4-carbon"},{"name":"models/gemini-embedding-001"}],"nextPageToken":"p2"}`)
+		case r.URL.Query().Get("pageToken") == "p2":
+			io.WriteString(w, `{"models":[{"name":"models/gemini-4-neon"}]}`)
+		}
+	}))
+	defer up.Close()
+	cfg, _, err := config.Parse([]byte(fmt.Sprintf(`
+providers:
+  google: {key: kg, endpoints: {gemini: {base_url: %s}}}
+routes:
+  - model: "gemini-4-*"
+    targets: [{provider: google}]
+`, up.URL)), "test.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(cfg, time.Minute, time.Second)
+	if err := c.refresh(context.Background(), endpoint{"google", "gemini"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(c); !slices.Equal(got, []string{"gemini-4-carbon", "gemini-4-neon"}) {
+		t.Errorf("Names() = %q", got)
+	}
+	if !slices.Equal(keys, []string{"kg", "kg"}) {
+		t.Errorf("credentials sent = %q", keys)
+	}
+}
+
 // A provider's configured Accept-Encoding must not leave discovery with
 // compressed bytes: the transport negotiates and decodes the list itself.
 func TestFetchDecompresses(t *testing.T) {

@@ -12,6 +12,7 @@ const (
 	Responses ID = "responses"
 	Anthropic ID = "anthropic"
 	Images    ID = "images"
+	Gemini    ID = "gemini"
 )
 
 // Operation is what a request asks of the upstream (docs/forwarding.md).
@@ -68,22 +69,26 @@ type Protocol interface {
 	Match(method, path string) (op Operation, ok bool)
 	// Suffix is the path appended to an endpoint's base_url for an operation.
 	// base_url is what the protocol's official SDK takes as its base URL, so
-	// the suffix carries the version for anthropic but not for the OpenAI
-	// protocols, whose SDK base URL already ends in /v1.
-	Suffix(op Operation) string
+	// the suffix carries the version for anthropic and gemini but not for the
+	// OpenAI protocols, whose SDK base URL already ends in /v1. path is the
+	// client's request path and model the upstream model name; only gemini,
+	// whose paths name the model and the method, reads them.
+	Suffix(op Operation, path, model string) string
 	// ModelsPath is the path and query of one page of the provider's model
 	// list, appended to base_url: the first page when after is empty, else
 	// the page after the cursor ModelList returned. Protocols whose lists
 	// are paged ask for the largest page they allow.
 	ModelsPath(after string) string
-	// ModelFromBody extracts the model name from a request body; contentType
-	// is the request's Content-Type, which tells a multipart body (images).
-	ModelFromBody(body []byte, contentType string) (string, error)
-	// SetModel rewrites the model name in place (a point update; nothing else
-	// in the body changes).
+	// Model extracts the model name from a request: from its path for
+	// gemini, from its body otherwise. contentType is the request's
+	// Content-Type, which tells a multipart body (images).
+	Model(path string, body []byte, contentType string) (string, error)
+	// SetModel rewrites the model name in the body in place (a point update;
+	// nothing else in the body changes). The name in a gemini path is
+	// rewritten by Suffix.
 	SetModel(body []byte, contentType, model string) ([]byte, error)
 	// Stream reports whether the request asks for a streamed response.
-	Stream(body []byte, contentType string) bool
+	Stream(path string, body []byte, contentType string) bool
 	// DefaultHeaders adds the headers the protocol requires when the client
 	// did not send them (anthropic-version only).
 	DefaultHeaders(h http.Header)
@@ -96,12 +101,12 @@ type Protocol interface {
 	ContinuationRef(body []byte) (id string, ok bool)
 	NewUsageParser(op Operation, stream bool) UsageParser
 	// ErrorBody renders a verbatim-generated error in the native shape
-	// (docs/forwarding.md).
-	ErrorBody(code, msg string) []byte
+	// (docs/forwarding.md). status is the HTTP status it is sent with.
+	ErrorBody(status int, code, msg string) []byte
 }
 
 // All lists the protocols verbatim serves, in a fixed order.
-var All = []Protocol{chatProtocol{}, responsesProtocol{}, anthropicProtocol{}, imagesProtocol{}}
+var All = []Protocol{chatProtocol{}, responsesProtocol{}, anthropicProtocol{}, imagesProtocol{}, geminiProtocol{}}
 
 // Lookup returns the protocol with the given id, or nil.
 func Lookup(id ID) Protocol {

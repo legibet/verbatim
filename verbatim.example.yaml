@@ -16,8 +16,8 @@
 # ---------------------------------------------------------------------------
 server:
   listen: 127.0.0.1:8080            # default. Use 0.0.0.0:8080 to serve the LAN.
-  api_key: ${VERBATIM_KEY}          # Clients send it as "Authorization: Bearer"
-                                    # or "x-api-key".
+  api_key: ${VERBATIM_KEY}          # Clients send it as "Authorization: Bearer",
+                                    # "x-api-key", or "x-goog-api-key".
                                     # Optional on a loopback address; `check`
                                     # warns if it is missing elsewhere.
   max_body_bytes: 33554432          # default 32 MiB. Larger HTTP bodies get 413.
@@ -44,6 +44,8 @@ server:
 #                    (the OpenAI SDK base URL already ends in /v1)
 #   images:          /images/generations, /images/edits, /models
 #   anthropic:       /v1/messages, /v1/messages/count_tokens, /v1/models
+#   gemini:          /v1beta/models/{model}:{method}, /v1beta/models
+#                    (the google-genai SDK base URL has no version)
 #
 # Circuit breakers and model lists are kept per endpoint: one protocol of a
 # service failing does not stop the others. A provider name cannot contain
@@ -53,7 +55,7 @@ providers:
   openai:
     key: ${OPENAI_KEY}
     endpoints:                      # keyed by protocol: chat | responses | anthropic |
-                                    # images
+                                    # images | gemini
       responses:
         base_url: https://api.openai.com/v1
         # websocket: true           # Responses only, default false. Enable if the
@@ -65,13 +67,20 @@ providers:
         header_timeout: 5m          # any endpoint; default server.header_timeout. A
                                     # non-streamed image is answered once it is drawn.
         # auth: bearer              # default by protocol: chat/responses/images bearer,
-                                    # anthropic x-api-key.
+                                    # anthropic x-api-key, gemini x-goog-api-key.
                                     # "none" for a local server without a key.
 
   anthropic:
     key: ${ANTHROPIC_KEY}
     endpoints:
       anthropic: {base_url: https://api.anthropic.com}
+
+  google:
+    key: ${GEMINI_API_KEY}
+    # failover_on: [400]            # Google answers an invalid key with 400; see bailian
+    endpoints:                      # Gemini API (generateContent, streamGenerateContent,
+                                    # countTokens); the model is in the request path
+      gemini: {base_url: https://generativelanguage.googleapis.com}
 
   moonshot:
     key: ${MOONSHOT_KEY}
@@ -171,6 +180,10 @@ routes:
         model: openai/gpt-*                     # in model is what the route's * matched:
         priority: 2                             # gpt-6.1-sol is sent as openai/gpt-6.1-sol
 
+  - model: gemini-*                             # Antigravity CLI: GEMINI_API_KEY is the
+    targets:                                    # verbatim key, GOOGLE_GEMINI_BASE_URL the
+      - provider: google                        # verbatim address
+
   - model: qwen/*                               # open-weight models on OpenRouter,
     targets:                                    # with the quantization filter
       - provider: openrouter-oss
@@ -206,6 +219,9 @@ affinity:
       key: [{header: session-id}, {body: prompt_cache_key}, {body: id}]
     - match: {protocol: chat}
       key: [{header: x-session-affinity}, {body: prompt_cache_key}, {body: user}]
+    - match: {protocol: gemini}     # opencode sends x-session-affinity; the Antigravity
+                                    # CLI sends no session id and uses the fallback
+      key: [{header: x-session-affinity}]
     # match may also name a model glob: {protocol: chat, model: "gpt-*"}
   fallback: prefix_hash             # default: hash of the system prompt and the first
                                     # user message, as sent. Or "none".
@@ -252,6 +268,7 @@ pricing:
   sources:
     - https://basellm.github.io/llm-metadata/api/providers/anthropic.json
     - https://basellm.github.io/llm-metadata/api/providers/openai.json
+    - https://basellm.github.io/llm-metadata/api/providers/google.json
     - https://basellm.github.io/llm-metadata/api/providers/moonshotai.json
   cache: ~/.verbatim/pricing/       # default
   overrides: ~/.verbatim/pricing-overrides.json   # optional; {"models": {"<name>": {"cost": {...}}}}

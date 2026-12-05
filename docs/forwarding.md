@@ -16,14 +16,19 @@ The protocol and operation come from the request path. verbatim never looks at t
 | `anthropic` | `count_tokens` | `POST /v1/messages/count_tokens` |
 | `images` | `generate` | `POST /v1/images/generations` |
 | `images` | `edit` | `POST /v1/images/edits` |
+| `gemini` | `create` | `POST /v1beta/models/{model}:generateContent` |
+| `gemini` | `create` | `POST /v1beta/models/{model}:streamGenerateContent` |
+| `gemini` | `count_tokens` | `POST /v1beta/models/{model}:countTokens` |
 
-For HTTP requests, the model is the body's `model` or the `model` form field in a multipart image edit. On a Responses WebSocket, each `response.create` message carries its own `model`.
+For HTTP requests, the model is the body's `model`, the `model` form field in a multipart image edit, or for `gemini` the `{model}` of the path. On a Responses WebSocket, each `response.create` message carries its own `model`.
 
 `create`, `generate`, and `edit` are primary operations: they are priced, create and move pins, and feed the breaker. `count_tokens` and `search` are auxiliary: they serve a session's primary requests, follow an existing pin without creating or moving one, never feed the breaker, and are not priced or counted in usage.
 
 `search` is Codex's standalone web search. Models that Codex runs without hosted tools search through a client-side `web.run` function, and Codex posts each call to `{base_url}/alpha/search` when the provider sets `supports_standalone_web_search`. The body carries the turn's `model` and the Codex session id as `id`; the response reports no usage.
 
 `images` is the OpenAI Images API, a protocol of its own because whether an upstream serves it is independent of whether it serves chat at the same base URL. Edits from the OpenAI SDK are `multipart/form-data`; Codex's image tool sends JSON. Both endpoints answer synchronously, with the image in the response (`b64_json`, often megabytes) or as server-sent events when the client sets `stream`.
+
+`gemini` is the Gemini API's `generateContent` family, which the google-genai SDK speaks. The path carries what the other protocols put in the body: the model, and whether the response streams. `streamGenerateContent` streams, as server-sent events with `?alt=sse` and as one JSON array without it. The method follows the last `:` of the path, so a model name may contain `/` and `:`; a name with an empty, `.`, or `..` path segment is not matched, because the name becomes part of the upstream path, and an attempt whose target resolves to such a model fails without being sent. Everything else is a body field and passes through like any other: built-in tools (`googleSearch`, `urlContext`, `codeExecution`, and the rest of `tools`), thought signatures, `cachedContent`, `continuationToken`. Body fields that verbatim reads are read in the camelCase spelling the SDKs send.
 
 Other paths:
 
@@ -37,7 +42,7 @@ Other paths:
 
 ## Client authentication
 
-When `server.api_key` is set, a request must carry it in `Authorization: Bearer <key>` or `x-api-key`; either match is enough. When it is unset every request is accepted, and `check` warns unless `server.listen` is a loopback address.
+When `server.api_key` is set, a request must carry it in `Authorization: Bearer <key>`, `x-api-key`, or `x-goog-api-key`; any match is enough. The Gemini API's `?key=` query parameter is not read as the client key. When it is unset every request is accepted, and `check` warns unless `server.listen` is a loopback address.
 
 ## Responses over WebSocket
 
@@ -58,9 +63,9 @@ On reload or shutdown, idle sockets close with status 1001. Sockets with respons
 ## The upstream request
 
 1. **Body.** The whole body is read into memory: retries, the model rewrite, and the affinity key all need it. `server.max_body_bytes` (default 32 MiB) bounds it (413), and `server.max_inflight` (default 64) bounds concurrent requests and so total buffered memory (503).
-2. **Edits.** Each attempt starts from the original client body. When the target's upstream model differs from the client's, the model name is rewritten in place as a JSON point edit; then the provider's overrides run. A multipart body has only the bytes of its `model` field's value replaced; the form is never re-encoded. The body is never deserialized into a struct, so unknown fields survive.
-3. **URL.** The endpoint's `base_url`, plus the operation's fixed suffix, plus the client's query string (Claude Code's `?beta=true` reaches the provider). `base_url` is what the protocol's official SDK takes, the value users already put in `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL`, and the suffix completes it the way that SDK does. For `chat`, `responses`, and `images` the base URL carries the version (`https://api.deepseek.com/v1`) and the suffixes are `/chat/completions`, `/responses`, `/alpha/search`, `/images/generations`, `/images/edits`, `/models`. For `anthropic` it does not (`https://api.anthropic.com`, `https://openrouter.ai/api`) and the suffixes are `/v1/messages`, `/v1/messages/count_tokens`, `/v1/models`.
-4. **Headers.** Client headers are copied, except hop-by-hop headers, `Host`, `Content-Length`, and every client credential (`Authorization`, `x-api-key`). The provider's `headers` map then applies: a string sets a header, `null` removes it. Last, the provider key goes into the header the endpoint's `auth` names, and it wins over `headers`. For `anthropic`, a missing `anthropic-version` is set to `2023-06-01` because the Anthropic API rejects requests without it; this is the only header verbatim adds on its own, and `headers` can override it. A request without `User-Agent` is sent with an empty one, so Go's default is not added. `headers` cannot set `Content-Length`, `Host`, `Transfer-Encoding`, or `Connection`.
+2. **Edits.** Each attempt starts from the original client body. When the target's upstream model differs from the client's, the model name is rewritten in place as a JSON point edit; then the provider's overrides run. A multipart body has only the bytes of its `model` field's value replaced; the form is never re-encoded. For `gemini` the model is rewritten in the path. A `gemini` body is edited only when a `countTokens` request wraps a `generateContentRequest`, whose `model` the API requires to name the model in the path; a top-level `model` is ignored by the API and stays as sent. The body is never deserialized into a struct, so unknown fields survive.
+3. **URL.** The endpoint's `base_url`, plus the operation's suffix, plus the client's query string (Claude Code's `?beta=true` reaches the provider) without any `key` parameter: that is where the Gemini API takes a credential, and it prefers one there to the header carrying the provider's key. `base_url` is what the protocol's official SDK takes, the value users already put in `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL`, and the suffix completes it the way that SDK does. For `chat`, `responses`, and `images` the base URL carries the version (`https://api.deepseek.com/v1`) and the suffixes are `/chat/completions`, `/responses`, `/alpha/search`, `/images/generations`, `/images/edits`, `/models`. For `anthropic` it does not (`https://api.anthropic.com`, `https://openrouter.ai/api`) and the suffixes are `/v1/messages`, `/v1/messages/count_tokens`, `/v1/models`. For `gemini` it does not either (`https://generativelanguage.googleapis.com`), and the suffix is the client's path with the target's model in place of its own, `/v1beta/models/{model}:{method}`; the model list is `/v1beta/models`. Clients whose base URL setting includes the version (pi, the AI SDK) point at verbatim with `/v1beta` appended.
+4. **Headers.** Client headers are copied, except hop-by-hop headers, `Host`, `Content-Length`, and every client credential (`Authorization`, `x-api-key`, `x-goog-api-key`). The provider's `headers` map then applies: a string sets a header, `null` removes it. Last, the provider key goes into the header the endpoint's `auth` names, and it wins over `headers`. For `anthropic`, a missing `anthropic-version` is set to `2023-06-01` because the Anthropic API rejects requests without it; this is the only header verbatim adds on its own, and `headers` can override it. A request without `User-Agent` is sent with an empty one, so Go's default is not added. `headers` cannot set `Content-Length`, `Host`, `Transfer-Encoding`, or `Connection`.
 
 ## Overrides
 
@@ -102,11 +107,12 @@ Errors verbatim generates itself use the inbound protocol's native shape so SDKs
 |---|---|
 | `chat`, `responses`, `images` | `{"error":{"message":"...","type":"verbatim_error","code":"<code>"}}` |
 | `anthropic` | `{"type":"error","error":{"type":"api_error","message":"<code>: ..."}}` |
+| `gemini` | `{"error":{"code":<status>,"message":"<code>: ...","status":"NOT_FOUND"}}`, where `status` is the Google name of the HTTP status |
 
 | Code | Status | When |
 |---|---|---|
 | `unauthenticated` | 401 | client key missing or wrong |
-| `no_model` | 400 | body has no string `model` |
+| `no_model` | 400 | body has no string `model` (never for `gemini`, whose model is in the path) |
 | `no_route` | 404 | no route serves this model and protocol |
 | `unknown_response_id` | 404 | `previous_response_id` has no recorded owner, or the owner's provider no longer serves the protocol (over WebSocket: has no WebSocket endpoint) |
 | `unsupported_operation` | 404 or 426 | 404 for Responses resource operations or plain `GET /v1/responses`, 426 for an upgrade when no Responses endpoint opts in |

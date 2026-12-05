@@ -25,8 +25,9 @@ const probeTimeout = 15 * time.Second
 type probeResult struct{ endpoint, problem string }
 
 // probe sends an empty JSON request to every endpoint's request path, as the
-// gateway would forward one, and checks the base_url and the key from the
-// reply. An empty request generates nothing. Results are in endpoint order.
+// gateway would forward one (to a gemini endpoint, a model list request), and
+// checks the base_url and the key from the reply. An empty request generates
+// nothing. Results are in endpoint order.
 func probe(cfg *config.Config) []probeResult {
 	var results []probeResult
 	for _, name := range slices.Sorted(maps.Keys(cfg.Providers)) {
@@ -56,6 +57,11 @@ func probe(cfg *config.Config) []probeResult {
 //
 // Any other reply, typically 400 for the missing fields, means the API
 // answered at that path.
+//
+// A gemini request path names a model, and an unknown model is a 404 like a
+// wrong base_url, so a gemini endpoint is asked for its model list instead.
+// That request has no fields to miss and Google answers an invalid key with
+// 400, so there a 400 means the key is rejected too.
 func probeEndpoint(transport http.RoundTripper, p config.Provider, proto string) string {
 	e := p.Endpoints[proto]
 	pr := protocol.Lookup(protocol.ID(proto))
@@ -65,12 +71,18 @@ func probeEndpoint(transport http.RoundTripper, p config.Provider, proto string)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.BaseURL+pr.Suffix(op), strings.NewReader("{}"))
+	method, path, payload := http.MethodPost, pr.Suffix(op, "", ""), "{}"
+	if pr.ID() == protocol.Gemini {
+		method, path, payload = http.MethodGet, pr.ModelsPath(""), ""
+	}
+	req, err := http.NewRequestWithContext(ctx, method, e.BaseURL+path, strings.NewReader(payload))
 	if err != nil {
 		return "wrong base_url: " + err.Error()
 	}
-	where := "POST " + req.URL.Redacted()
-	req.Header.Set("Content-Type", "application/json")
+	where := method + " " + req.URL.Redacted()
+	if payload != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	pr.DefaultHeaders(req.Header)
 	models.Authorize(req.Header, p, e)
 	// Without Accept-Encoding the transport negotiates gzip and decodes it;
@@ -83,7 +95,8 @@ func probeEndpoint(transport http.RoundTripper, p config.Provider, proto string)
 	}
 	defer resp.Body.Close()
 	switch code := resp.StatusCode; {
-	case code == http.StatusUnauthorized || code == http.StatusForbidden:
+	case code == http.StatusUnauthorized || code == http.StatusForbidden,
+		code == http.StatusBadRequest && method == http.MethodGet:
 		return fmt.Sprintf("key rejected: %s returned %d", where, code)
 	case code/100 == 3:
 		return fmt.Sprintf("wrong base_url: %s redirects to %s", where, resp.Header.Get("Location"))

@@ -11,7 +11,7 @@ func TestAllOrder(t *testing.T) {
 	for _, p := range All {
 		ids = append(ids, p.ID())
 	}
-	if want := []ID{Chat, Responses, Anthropic, Images}; !slices.Equal(ids, want) {
+	if want := []ID{Chat, Responses, Anthropic, Images, Gemini}; !slices.Equal(ids, want) {
 		t.Fatalf("All = %v, want %v", ids, want)
 	}
 	for _, id := range ids {
@@ -55,6 +55,19 @@ func TestMatchPath(t *testing.T) {
 		{"GET", "/v1/models", "", ""},
 		{"POST", "/v1/models", "", ""},
 		{"POST", "/v1/chat/completions?x=1", "", ""},
+		{"POST", "/v1beta/models/gemini-4-carbon:generateContent", Gemini, Create},
+		{"POST", "/v1beta/models/gemini-4-carbon:streamGenerateContent", Gemini, Create},
+		{"POST", "/v1beta/models/gemini-4-carbon:countTokens", Gemini, CountTokens},
+		{"POST", "/v1beta/models/deepseek/deepseek-v4:latest:generateContent", Gemini, Create},
+		{"POST", "/v1beta/models/gemini-embedding-001:embedContent", "", ""},
+		{"POST", "/v1beta/models/:generateContent", "", ""},
+		{"POST", "/v1beta/models/../admin:generateContent", "", ""},
+		{"POST", "/v1beta/models/a//b:generateContent", "", ""},
+		{"POST", "/v1beta/models/a/./b:generateContent", "", ""},
+		{"POST", "/v1beta/models/gemini-4-carbon", "", ""},
+		{"GET", "/v1beta/models/gemini-4-carbon:generateContent", "", ""},
+		{"GET", "/v1beta/models", "", ""},
+		{"POST", "/v1beta/tunedModels/t:generateContent", "", ""},
 	}
 	for _, tt := range tests {
 		p, op, ok := MatchPath(tt.method, tt.path)
@@ -85,7 +98,7 @@ func TestSuffix(t *testing.T) {
 		{Anthropic, CountTokens, "/v1/messages/count_tokens"},
 	}
 	for _, tt := range tests {
-		if got := Lookup(tt.id).Suffix(tt.op); got != tt.want {
+		if got := Lookup(tt.id).Suffix(tt.op, "", ""); got != tt.want {
 			t.Errorf("%s Suffix(%s) = %q, want %q", tt.id, tt.op, got, tt.want)
 		}
 	}
@@ -113,7 +126,7 @@ func TestDefaultHeaders(t *testing.T) {
 	}
 }
 
-func TestModelFromBody(t *testing.T) {
+func TestModelInBody(t *testing.T) {
 	tests := []struct {
 		body    string
 		want    string
@@ -130,9 +143,9 @@ func TestModelFromBody(t *testing.T) {
 	}
 	for _, id := range []ID{Chat, Responses, Anthropic, Images} {
 		for _, tt := range tests {
-			got, err := Lookup(id).ModelFromBody([]byte(tt.body), "application/json")
+			got, err := Lookup(id).Model("", []byte(tt.body), "application/json")
 			if got != tt.want || (err != nil) != tt.wantErr {
-				t.Errorf("%s ModelFromBody(%s) = %q, %v; want %q, error %v", id, tt.body, got, err, tt.want, tt.wantErr)
+				t.Errorf("%s Model(%s) = %q, %v; want %q, error %v", id, tt.body, got, err, tt.want, tt.wantErr)
 			}
 		}
 	}
@@ -178,7 +191,7 @@ func TestStream(t *testing.T) {
 	}
 	for _, id := range []ID{Chat, Responses, Anthropic, Images} {
 		for _, tt := range tests {
-			if got := Lookup(id).Stream([]byte(tt.body), "application/json"); got != tt.want {
+			if got := Lookup(id).Stream("", []byte(tt.body), "application/json"); got != tt.want {
 				t.Errorf("%s Stream(%s) = %v, want %v", id, tt.body, got, tt.want)
 			}
 		}
@@ -248,6 +261,29 @@ func TestPrefixForHash(t *testing.T) {
 			id:   Anthropic,
 			body: `{"system":"s","messages":[]}`,
 		},
+		{
+			name: "gemini system instruction and first user content",
+			id:   Gemini,
+			body: `{"contents":[{"role":"model","parts":[{"text":"earlier"}]},{"role":"user","parts":[{"text":"hi"}]},{"role":"user","parts":[{"text":"again"}]}],"systemInstruction":{"parts":[{"text":"Be brief."}]}}`,
+			want: "gemini\x00" + `{"parts":[{"text":"Be brief."}]}` + "\x00" + `{"role":"user","parts":[{"text":"hi"}]}`,
+		},
+		{
+			name: "gemini content without a role is a user's",
+			id:   Gemini,
+			body: `{"contents":[{"parts":[{"text":"hi"}]}]}`,
+			want: "gemini\x00\x00" + `{"parts":[{"text":"hi"}]}`,
+		},
+		{
+			name: "gemini countTokens wrapping the request hashes like it",
+			id:   Gemini,
+			body: `{"generateContentRequest":{"model":"models/m","contents":[{"role":"user","parts":[{"text":"hi"}]}],"systemInstruction":{"parts":[{"text":"Be brief."}]}}}`,
+			want: "gemini\x00" + `{"parts":[{"text":"Be brief."}]}` + "\x00" + `{"role":"user","parts":[{"text":"hi"}]}`,
+		},
+		{
+			name: "gemini without user content",
+			id:   Gemini,
+			body: `{"contents":[{"role":"model","parts":[{"text":"x"}]}],"systemInstruction":{"parts":[{"text":"s"}]}}`,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -294,16 +330,19 @@ func TestContinuationRef(t *testing.T) {
 
 func TestErrorBody(t *testing.T) {
 	tests := []struct {
-		id   ID
-		code string
-		want string
+		id     ID
+		status int
+		code   string
+		want   string
 	}{
-		{Chat, "no_route", `{"error":{"message":"no route for \"x\"","type":"verbatim_error","code":"no_route"}}`},
-		{Responses, "no_route", `{"error":{"message":"no route for \"x\"","type":"verbatim_error","code":"no_route"}}`},
-		{Anthropic, "no_route", `{"type":"error","error":{"type":"api_error","message":"no_route: no route for \"x\""}}`},
+		{Chat, 404, "no_route", `{"error":{"message":"no route for \"x\"","type":"verbatim_error","code":"no_route"}}`},
+		{Responses, 404, "no_route", `{"error":{"message":"no route for \"x\"","type":"verbatim_error","code":"no_route"}}`},
+		{Anthropic, 404, "no_route", `{"type":"error","error":{"type":"api_error","message":"no_route: no route for \"x\""}}`},
+		{Gemini, 404, "no_route", `{"error":{"code":404,"message":"no_route: no route for \"x\"","status":"NOT_FOUND"}}`},
+		{Gemini, 502, "all_upstreams_failed", `{"error":{"code":502,"message":"all_upstreams_failed: no route for \"x\"","status":"UNAVAILABLE"}}`},
 	}
 	for _, tt := range tests {
-		if got := string(Lookup(tt.id).ErrorBody(tt.code, `no route for "x"`)); got != tt.want {
+		if got := string(Lookup(tt.id).ErrorBody(tt.status, tt.code, `no route for "x"`)); got != tt.want {
 			t.Errorf("%s ErrorBody =\n %s\nwant\n %s", tt.id, got, tt.want)
 		}
 	}
@@ -316,6 +355,7 @@ func TestModelsPath(t *testing.T) {
 	}{
 		{Chat, "/models", "/models?after_id=a%2Fb"},
 		{Anthropic, "/v1/models?limit=1000", "/v1/models?after_id=a%2Fb&limit=1000"},
+		{Gemini, "/v1beta/models?pageSize=1000", "/v1beta/models?pageSize=1000&pageToken=a%2Fb"},
 	}
 	for _, tt := range tests {
 		p := Lookup(tt.id)
@@ -361,6 +401,17 @@ func TestModelList(t *testing.T) {
 			name: "anthropic last page",
 			body: `{"data":[{"type":"model","id":"claude-haiku-5-5"}],"has_more":false,"first_id":"claude-haiku-5-5","last_id":"claude-haiku-5-5"}`,
 			ids:  []string{"claude-haiku-5-5"},
+		},
+		{
+			name: "gemini page",
+			body: `{"models":[{"name":"models/gemini-4-carbon","displayName":"Gemini 4 Carbon","supportedGenerationMethods":["generateContent","countTokens"]},{"name":"models/gemini-embedding-001"}],"nextPageToken":"Chltb2RlbHM"}`,
+			ids:  []string{"gemini-4-carbon", "gemini-embedding-001"},
+			next: "Chltb2RlbHM",
+		},
+		{
+			name: "gemini list from a relay: bare names, null fields",
+			body: `{"models":[{"name":"gemini-4-carbon","version":null},{"name":"claude-opus-5-5"},{"name":null}],"nextPageToken":null}`,
+			ids:  []string{"gemini-4-carbon", "claude-opus-5-5"},
 		},
 		{name: "empty list", body: `{"object":"list","data":[]}`, ids: []string{}},
 		{name: "not a list", body: `{"error":{"message":"bad key"}}`},

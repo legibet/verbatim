@@ -1472,6 +1472,7 @@ routes:
 		{"Authorization", "Bearer secret"},
 		{"Authorization", "bearer secret"},
 		{"X-Api-Key", "secret"},
+		{"X-Goog-Api-Key", "secret"},
 	} {
 		if res := g.post(t, "/v1/messages", `{"model":"m"}`, hdr...); res.status != 200 {
 			t.Errorf("%v: got %d", hdr, res.status)

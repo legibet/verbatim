@@ -34,10 +34,10 @@ func editForm(t *testing.T, model string, extra ...string) (body []byte, content
 func TestImagesMultipart(t *testing.T) {
 	p := Lookup(Images)
 	body, ct := editForm(t, "gpt-image-2", "stream", "true")
-	if m, err := p.ModelFromBody(body, ct); m != "gpt-image-2" || err != nil {
-		t.Fatalf("ModelFromBody = %q, %v", m, err)
+	if m, err := p.Model("", body, ct); m != "gpt-image-2" || err != nil {
+		t.Fatalf("Model = %q, %v", m, err)
 	}
-	if !p.Stream(body, ct) {
+	if !p.Stream("", body, ct) {
 		t.Error("Stream = false for stream=true")
 	}
 
@@ -47,15 +47,15 @@ func TestImagesMultipart(t *testing.T) {
 	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("SetModel = %q, %v", got, err)
 	}
-	if m, _ := p.ModelFromBody(got, ct); m != "codex/gpt-image-2.5" {
+	if m, _ := p.Model("", got, ct); m != "codex/gpt-image-2.5" {
 		t.Errorf("model after SetModel = %q", m)
 	}
 
 	body, ct = editForm(t, "")
-	if _, err := p.ModelFromBody(body, ct); err == nil {
+	if _, err := p.Model("", body, ct); err == nil {
 		t.Error("no error for a form without a model field")
 	}
-	if p.Stream(body, ct) {
+	if p.Stream("", body, ct) {
 		t.Error("Stream = true without a stream field")
 	}
 
@@ -63,13 +63,13 @@ func TestImagesMultipart(t *testing.T) {
 	// without headers before the model.
 	ct = "multipart/form-data; boundary=XyZ"
 	body = []byte("\r\n--XyZ\r\n\r\nanonymous\r\n--XyZ  \r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm1\r\n--XyZ--\r\n")
-	if m, err := p.ModelFromBody(body, ct); m != "m1" || err != nil {
-		t.Errorf("ModelFromBody = %q, %v", m, err)
+	if m, err := p.Model("", body, ct); m != "m1" || err != nil {
+		t.Errorf("Model = %q, %v", m, err)
 	}
 
 	// JSON bodies go through the shared JSON path.
-	if m, _ := p.ModelFromBody([]byte(`{"model":"gpt-image-2","prompt":"x"}`), "application/json"); m != "gpt-image-2" {
-		t.Errorf("JSON ModelFromBody = %q", m)
+	if m, _ := p.Model("", []byte(`{"model":"gpt-image-2","prompt":"x"}`), "application/json"); m != "gpt-image-2" {
+		t.Errorf("JSON Model = %q", m)
 	}
 }
 

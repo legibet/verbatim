@@ -27,7 +27,7 @@ func (responsesProtocol) Match(method, path string) (Operation, bool) {
 	return "", false
 }
 
-func (responsesProtocol) Suffix(op Operation) string {
+func (responsesProtocol) Suffix(op Operation, _, _ string) string {
 	if op == Search {
 		return "/alpha/search"
 	}
@@ -85,7 +85,7 @@ func observeResponses(st *usageState, _ string, obj gjson.Result) {
 	}
 }
 
-func (responsesProtocol) ErrorBody(code, msg string) []byte { return openAIErrorBody(code, msg) }
+func (responsesProtocol) ErrorBody(_ int, code, msg string) []byte { return openAIErrorBody(code, msg) }
 
 // ResponsesEvent contains only the fields the relay needs to route a create
 // or account for an upstream event. The original message is forwarded.

@@ -27,10 +27,12 @@ The tee ([forwarding.md](forwarding.md#the-response)) keeps the last usage objec
 - `responses`: the terminal event (`response.completed`, `response.incomplete`, or `response.failed`).
 - `anthropic`: `message_start` merged with `message_delta`; delta values are cumulative, so later ones replace earlier ones, and a field a delta omits or sends as null keeps its earlier value, as in the Anthropic SDK. `usage_json` is merged the same way, by top-level field, so a nested object such as `cache_creation` is replaced whole.
 - `images`: `image_generation.completed` or `image_edit.completed`.
+- `gemini`: the last chunk's `usageMetadata`; every chunk reports the usage so far. A stream requested without `alt=sse` arrives as one JSON array and is read the same way.
 
 Normalization into the row:
 
 - `input_tokens` is always uncached input. Anthropic reports it that way. Chat Completions and Responses report a prompt count that includes cached and cache-written tokens, so verbatim subtracts `cached_tokens` and `cache_write_tokens`, but only when the provider reports the details object at all; without it, `input_tokens` holds the full prompt count and the cache columns are null. The DeepSeek dialect's top-level `prompt_cache_hit_tokens` counts as cache reads too.
+- Gemini reports four separate counts that add up to `totalTokenCount`: the prompt, which includes the cached tokens; the tool-use prompt, which is what a built-in tool such as `urlContext` fed the model; the candidates; and the thoughts. So `input_tokens` is `promptTokenCount − cachedContentTokenCount + toolUsePromptTokenCount`, `cache_read_tokens` is `cachedContentTokenCount`, `output_tokens` is `candidatesTokenCount + thoughtsTokenCount`, and `reasoning_tokens` is `thoughtsTokenCount`. Gemini reports no cache writes. A `countTokens` row carries `totalTokens` as `input_tokens`.
 - `cache_write_1h_tokens` is the 1-hour-TTL subset of cache writes, which only Anthropic has. OpenAI's cache lifetime is 30 minutes with no 1-hour variant.
 - `reasoning_tokens` is recorded as reported and is part of `output_tokens`.
 - Image requests also record `input_image_tokens` and `output_image_tokens`, subsets of input and output. Some relays report only totals. When input details are missing, a generation (text prompt only) gets 0 image input tokens, and an edit counts all its input as image input, since its images outweigh its prompt. That overstates an edit's cost slightly (for gpt-image-2, 0.3% for 20 prompt tokens next to 256 image tokens).

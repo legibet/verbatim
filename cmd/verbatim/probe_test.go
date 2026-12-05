@@ -15,6 +15,11 @@ func TestProbe(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/ok/v1beta/models" && r.Header.Get("X-Goog-Api-Key") == "k":
+			io.WriteString(w, `{"models":[]}`)
+		case r.Method == http.MethodGet && r.URL.Path == "/badkey/v1beta/models":
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":{"code":400,"message":"API key not valid.","status":"INVALID_ARGUMENT"}}`)
 		case r.Method != http.MethodPost || string(body) != "{}":
 			w.WriteHeader(http.StatusTeapot)
 		case r.URL.Path == "/ok/v1/messages" && r.Header.Get("X-Api-Key") == "k" && r.Header.Get("Anthropic-Version") != "",
@@ -40,6 +45,8 @@ func TestProbe(t *testing.T) {
 providers:
   anth: {key: k, endpoints: {anthropic: {base_url: %[1]s/ok}, images: {base_url: %[1]s/ok/v1}}}
   denied: {key: k, endpoints: {chat: {base_url: %[1]s/denied/v1}}}
+  google: {key: k, endpoints: {gemini: {base_url: %[1]s/ok}}}
+  googlebad: {key: k, endpoints: {gemini: {base_url: %[1]s/badkey}}}
   down: {key: k, endpoints: {chat: {base_url: %[2]s/v1}}}
   moved: {key: k, endpoints: {chat: {base_url: %[1]s/moved/v1}}}
   page: {key: k, endpoints: {chat: {base_url: %[1]s/page/v1}}}
@@ -52,13 +59,15 @@ routes:
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"anth.anthropic":  "",
-		"anth.images":     "",
-		"denied.chat":     "key rejected: POST " + up.URL + "/denied/v1/chat/completions returned 401",
-		"down.chat":       "cannot connect: POST " + down.URL + "/v1/chat/completions: ",
-		"moved.chat":      "wrong base_url: POST " + up.URL + "/moved/v1/chat/completions redirects to https://elsewhere/v1/chat/completions",
-		"page.chat":       "wrong base_url: POST " + up.URL + "/page/v1/chat/completions returned 200 with a body that is not JSON",
-		"wrong.responses": "wrong base_url: POST " + up.URL + "/wrong/responses returned 404",
+		"anth.anthropic":   "",
+		"anth.images":      "",
+		"denied.chat":      "key rejected: POST " + up.URL + "/denied/v1/chat/completions returned 401",
+		"google.gemini":    "",
+		"googlebad.gemini": "key rejected: GET " + up.URL + "/badkey/v1beta/models?pageSize=1000 returned 400",
+		"down.chat":        "cannot connect: POST " + down.URL + "/v1/chat/completions: ",
+		"moved.chat":       "wrong base_url: POST " + up.URL + "/moved/v1/chat/completions redirects to https://elsewhere/v1/chat/completions",
+		"page.chat":        "wrong base_url: POST " + up.URL + "/page/v1/chat/completions returned 200 with a body that is not JSON",
+		"wrong.responses":  "wrong base_url: POST " + up.URL + "/wrong/responses returned 404",
 	}
 	results := probe(cfg)
 	if len(results) != len(want) {

@@ -228,7 +228,7 @@ func (h *Handler) Stats() Stats {
 	}
 }
 
-// authorized checks the client key (docs/forwarding.md): either carrier
+// authorized checks the client key (docs/forwarding.md): any carrier
 // matching is enough.
 func (rt *runtime) authorized(r *http.Request) bool {
 	key := []byte(rt.cfg.Server.APIKey)
@@ -239,7 +239,7 @@ func (rt *runtime) authorized(r *http.Request) bool {
 	if scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " "); ok && strings.EqualFold(scheme, "Bearer") && match(token) {
 		return true
 	}
-	return match(r.Header.Get("X-Api-Key"))
+	return match(r.Header.Get("X-Api-Key")) || match(r.Header.Get("X-Goog-Api-Key"))
 }
 
 // listModels serves the OpenAI/Anthropic superset listing (docs/routing.md).
@@ -282,7 +282,7 @@ func writeError(w http.ResponseWriter, p protocol.Protocol, status int, code, ms
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Verbatim-Error", code)
 	w.WriteHeader(status)
-	w.Write(p.ErrorBody(code, msg))
+	w.Write(p.ErrorBody(status, code, msg))
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

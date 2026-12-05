@@ -389,5 +389,7 @@ func Authorize(h http.Header, p config.Provider, e config.Endpoint) {
 		h.Set("Authorization", "Bearer "+p.Key)
 	case "x-api-key":
 		h.Set("X-Api-Key", p.Key)
+	case "x-goog-api-key":
+		h.Set("X-Goog-Api-Key", p.Key)
 	}
 }

@@ -186,6 +186,21 @@ data: {"type": "error", "error": {"type": "overloaded_error", "message": "Overlo
 
 `
 
+// A turn observed from the Gemini API: every chunk reports the usage so far,
+// the prompt count includes the implicitly cached tokens, and thoughts are
+// counted apart from candidates.
+const geminiStream = "data: " + `{"candidates":[{"content":{"parts":[{"text":"**Planning**","thought":true}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":13453,"totalTokenCount":13573,"cachedContentTokenCount":10810,"promptTokensDetails":[{"modality":"TEXT","tokenCount":13453}],"thoughtsTokenCount":120,"serviceTier":"standard"},"modelVersion":"gemini-4-carbon","responseId":"Xk1SaZ_wJ4"}` + "\r\n\r\n" +
+	"data: " + `{"candidates":[{"content":{"parts":[{"text":"Go 1.27.4."}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":13453,"candidatesTokenCount":20,"totalTokenCount":14050,"cachedContentTokenCount":10810,"thoughtsTokenCount":577},"modelVersion":"gemini-4-carbon","responseId":"Xk1SaZ_wJ4"}` + "\r\n\r\n" +
+	"data: " + `{"candidates":[{"content":{"parts":[{"text":"","thoughtSignature":"EvQMCvEM"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":` + geminiStreamUsage + `,"modelVersion":"gemini-4-carbon","responseId":"Xk1SaZ_wJ4"}` + "\r\n\r\n"
+
+const geminiStreamUsage = `{"promptTokenCount":13453,"candidatesTokenCount":59,"totalTokenCount":14089,"cachedContentTokenCount":10810,"promptTokensDetails":[{"modality":"TEXT","tokenCount":13453}],"cacheTokensDetails":[{"modality":"TEXT","tokenCount":10810}],"thoughtsTokenCount":577,"serviceTier":"standard"}`
+
+const geminiErrorStream = `data: {"candidates":[{"content":{"parts":[{"text":"Go"}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":8,"totalTokenCount":8},"responseId":"r1"}
+
+data: {"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}
+
+`
+
 func TestStreamUsage(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -316,6 +331,22 @@ func TestStreamUsage(t *testing.T) {
 			stream:  "event: error\ndata: {\"error\":{\"type\":\"api_error\",\"message\":\"x\"}}\n\n",
 			errorEv: true,
 		},
+		{
+			name:   "gemini: the last chunk's usage, cached tokens out of the prompt, thoughts into the output",
+			id:     Gemini,
+			stream: geminiStream,
+			want:   "in=2643 cr=10810 cw=- cw1h=- out=636 rs=577",
+			raw:    geminiStreamUsage,
+			respID: "Xk1SaZ_wJ4",
+		},
+		{
+			name:    "gemini error in the stream",
+			id:      Gemini,
+			stream:  geminiErrorStream,
+			want:    "in=8 cr=- cw=- cw1h=- out=- rs=-",
+			respID:  "r1",
+			errorEv: true,
+		},
 	}
 	for _, tt := range tests {
 		for _, n := range []int{0, 1, 7, 64} {
@@ -442,6 +473,45 @@ func TestBodyUsage(t *testing.T) {
 			id:   Anthropic,
 			op:   CountTokens,
 			body: `{"type":"error","error":{"type":"not_found_error","message":"model: x"}}`,
+		},
+		{
+			name:   "gemini with a built-in tool: the tool-use prompt is input",
+			id:     Gemini,
+			body:   `{"candidates":[{"content":{"parts":[{"text":"go1.27.4","thoughtSignature":"EvQM"}],"role":"model"},"finishReason":"STOP","index":0,"urlContextMetadata":{"urlMetadata":[{"retrievedUrl":"https://go.dev/VERSION?m=text","urlRetrievalStatus":"URL_RETRIEVAL_STATUS_SUCCESS"}]}}],"usageMetadata":{"promptTokenCount":221,"candidatesTokenCount":46,"totalTokenCount":749,"promptTokensDetails":[{"modality":"TEXT","tokenCount":221}],"toolUsePromptTokenCount":378,"toolUsePromptTokensDetails":[{"modality":"TEXT","tokenCount":378}],"thoughtsTokenCount":104,"serviceTier":"standard"},"modelVersion":"gemini-4-hydrogen","responseId":"b01SaY"}`,
+			want:   "in=599 cr=- cw=- cw1h=- out=150 rs=104",
+			respID: "b01SaY",
+		},
+		{
+			name:   "gemini stream sent as a JSON array (no alt=sse)",
+			id:     Gemini,
+			body:   `[{"candidates":[{"content":{"parts":[{"text":"o"}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":41,"totalTokenCount":75,"thoughtsTokenCount":34},"responseId":"a1"}` + "\n,\r\n" + `{"candidates":[{"content":{"parts":[{"text":"k"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":41,"candidatesTokenCount":2,"totalTokenCount":77,"thoughtsTokenCount":34},"responseId":"a1"}]`,
+			want:   "in=41 cr=- cw=- cw1h=- out=36 rs=34",
+			raw:    `{"promptTokenCount":41,"candidatesTokenCount":2,"totalTokenCount":77,"thoughtsTokenCount":34}`,
+			respID: "a1",
+		},
+		{
+			name: "gemini from a relay: null details, thoughts folded into candidates",
+			id:   Gemini,
+			body: `{"candidates":[{"content":{"parts":[{"text":"ok"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5439,"toolUsePromptTokenCount":0,"candidatesTokenCount":401,"totalTokenCount":5840,"thoughtsTokenCount":0,"cachedContentTokenCount":2826,"promptTokensDetails":null,"billing_usage":{"source":"oai_chat"}}}`,
+			want: "in=2613 cr=2826 cw=- cw1h=- out=401 rs=0",
+		},
+		{
+			name: "gemini stopped while thinking: no candidates count",
+			id:   Gemini,
+			body: `{"candidates":[{"finishReason":"MAX_TOKENS","index":0}],"usageMetadata":{"promptTokenCount":7,"totalTokenCount":52,"thoughtsTokenCount":45}}`,
+			want: "in=7 cr=- cw=- cw1h=- out=45 rs=45",
+		},
+		{
+			name: "gemini countTokens",
+			id:   Gemini,
+			op:   CountTokens,
+			body: `{"totalTokens":8,"promptTokensDetails":[{"modality":"TEXT","tokenCount":8}]}`,
+			want: "in=8 cr=- cw=- cw1h=- out=- rs=-",
+		},
+		{
+			name: "gemini error body",
+			id:   Gemini,
+			body: `{"error":{"code":404,"message":"models/x is not found","status":"NOT_FOUND"}}`,
 		},
 	}
 	for _, tt := range tests {

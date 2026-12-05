@@ -27,7 +27,7 @@ The accepted cost: a client that speaks protocol P can only use endpoints that s
 - Request rewriting beyond provider overrides ([forwarding.md](forwarding.md)).
 - Load-aware or cost-aware scheduling. Routing uses static priority and weight.
 - Responses resource operations (`GET /v1/responses/{id}`, cancel, delete, input items, `background` polling, `/responses/compact`). They return 404. Response ownership ([affinity.md](affinity.md)) is the basis for adding them.
-- A Gemini `generateContent` entry point. Gemini models work through Google's OpenAI-compatible API as a `chat` endpoint.
+- Gemini API operations other than `generateContent`, `streamGenerateContent`, and `countTokens`: embeddings, files, cached contents, batches, tuned models, the Live API, the Interactions API, and Vertex AI paths. They return 404.
 
 ## HTTP request lifecycle
 
@@ -35,7 +35,7 @@ The accepted cost: a client that speaks protocol P can only use endpoints that s
 client request
   → protocol and operation from the path (404 if unknown)
   → client authentication (401)
-  → read body, extract model name
+  → read body, take the model name from it (gemini: from the path)
   → first route whose pattern matches the model and that has a target serving
     this protocol (404 no_route)
   → candidates = that route's targets for this protocol
@@ -74,7 +74,7 @@ internal/ui/           /ui/api handlers and the embedded build
 web/                   UI source, built into internal/ui/dist
 ```
 
-`internal/protocol` is the only package that knows protocol-specific JSON paths. It answers a fixed set of questions about a body (its model, whether it streams, its hash prefix, its continuation id, its usage) and contains no translation logic.
+`internal/protocol` is the only package that knows protocol-specific JSON paths. It answers a fixed set of questions about a request or a response (its model, whether it streams, its hash prefix, its continuation id, its usage) and contains no translation logic.
 
 ## HTTP forwarding machinery
 
@@ -107,6 +107,8 @@ The running server reads the file again on `SIGHUP` or on the web UI's Reload co
 `usage` and `log` read the SQLite file directly and work while the server runs. `status` calls the running server's `/ui/api/providers`, because breakers and pins live in its memory. Commands other than `serve` and `check` load the configuration leniently: an unset `${VAR}` becomes empty and validation is skipped, so they run without provider keys. `version` prints the module version Go stamped into the binary: the release tag, or a pseudo-version for an untagged build.
 
 `check --probe` sends each endpoint an empty JSON request (`{}`) at the path of its main operation (`create`, or `generate` for `images`), with the headers and key the gateway would send. Any failure makes `check` exit 1. No reply means the host, port, or scheme is wrong; 401 or 403 means the key is rejected; a redirect, 404, or non-JSON reply means `base_url` does not lead to the API. Anything else (typically 400 for missing fields) counts as ok. An ok is not proof: an upstream that answers every path under a prefix hides an extra path segment, and one that does not check keys hides a wrong key.
+
+A `gemini` request path names a model, and an unknown model is a 404 like a wrong `base_url`, so a `gemini` endpoint is asked for its model list instead (`GET /v1beta/models`). That request has no fields to miss and Google answers an invalid key with 400, so there a 400 also means the key is rejected.
 
 ## Dependencies
 

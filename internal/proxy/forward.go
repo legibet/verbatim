@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/textproto"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -188,7 +189,7 @@ func (x *exchange) run() {
 		x.cancelled(fmt.Sprintf("read request body: %v", err))
 		return
 	}
-	x.row.Stream = x.proto.Stream(body, x.r.Header.Get("Content-Type"))
+	x.row.Stream = x.proto.Stream(x.r.URL.Path, body, x.r.Header.Get("Content-Type"))
 	if order := x.targets(body, false, ""); len(order) > 0 {
 		x.attemptAll(body, order)
 	}
@@ -207,7 +208,7 @@ func (x *exchange) targets(body []byte, websocket bool, connected string) []rout
 }
 
 func (x *exchange) matchCandidates(body []byte, websocket bool) (string, []route.Candidate) {
-	model, err := x.proto.ModelFromBody(body, x.r.Header.Get("Content-Type"))
+	model, err := x.proto.Model(x.r.URL.Path, body, x.r.Header.Get("Content-Type"))
 	if err != nil {
 		x.fail(http.StatusBadRequest, "no_model", err.Error())
 		return "", nil
@@ -518,15 +519,15 @@ func (x *exchange) editBody(body []byte, c route.TargetID) ([]byte, error) {
 func (x *exchange) upstreamRequest(body []byte, c route.TargetID) (*http.Request, error) {
 	p := x.rt.cfg.Providers[c.Provider]
 	e := p.Endpoints[string(x.proto.ID())]
-	u := e.BaseURL + x.proto.Suffix(x.op)
-	if q := x.r.URL.RawQuery; q != "" {
+	u := e.BaseURL + x.proto.Suffix(x.op, x.r.URL.Path, c.Model)
+	if q := forwardedQuery(x.r.URL.RawQuery); q != "" {
 		u += "?" + q
 	}
 	req, err := http.NewRequestWithContext(x.r.Context(), x.r.Method, u, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	copyEndToEnd(req.Header, x.r.Header, "Host", "Content-Length", "Authorization", "X-Api-Key")
+	copyEndToEnd(req.Header, x.r.Header, "Host", "Content-Length", "Authorization", "X-Api-Key", "X-Goog-Api-Key")
 	x.proto.DefaultHeaders(req.Header)
 	models.Authorize(req.Header, p, e)
 	if len(req.Header.Values("User-Agent")) == 0 {
@@ -534,6 +535,20 @@ func (x *exchange) upstreamRequest(body []byte, c route.TargetID) (*http.Request
 		req.Header["User-Agent"] = []string{""}
 	}
 	return req, nil
+}
+
+// forwardedQuery is the client's query string without its key parameters:
+// key is where the Gemini API takes a credential, and that API prefers it to
+// the header carrying the provider's key. The rest stays byte for byte.
+func forwardedQuery(raw string) string {
+	var kept []string
+	for param := range strings.SplitSeq(raw, "&") {
+		name, _, _ := strings.Cut(param, "=")
+		if decoded, err := url.QueryUnescape(name); err != nil || decoded != "key" {
+			kept = append(kept, param)
+		}
+	}
+	return strings.Join(kept, "&")
 }
 
 // applyOverrides runs a provider's static edits in order

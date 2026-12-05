@@ -33,7 +33,7 @@ func (imagesProtocol) Match(method, path string) (Operation, bool) {
 	return "", false
 }
 
-func (imagesProtocol) Suffix(op Operation) string {
+func (imagesProtocol) Suffix(op Operation, _, _ string) string {
 	if op == Edit {
 		return "/images/edits"
 	}
@@ -42,10 +42,10 @@ func (imagesProtocol) Suffix(op Operation) string {
 
 func (imagesProtocol) ModelsPath(after string) string { return openAIModelsPath(after) }
 
-func (imagesProtocol) ModelFromBody(body []byte, contentType string) (string, error) {
+func (imagesProtocol) Model(path string, body []byte, contentType string) (string, error) {
 	boundary, ok := multipartBoundary(contentType)
 	if !ok {
-		return bodyModel{}.ModelFromBody(body, contentType)
+		return bodyModel{}.Model(path, body, contentType)
 	}
 	start, end, ok := formField(body, boundary, "model")
 	switch {
@@ -69,10 +69,10 @@ func (imagesProtocol) SetModel(body []byte, contentType, model string) ([]byte, 
 	return slices.Concat(body[:start], []byte(model), body[end:]), nil
 }
 
-func (imagesProtocol) Stream(body []byte, contentType string) bool {
+func (imagesProtocol) Stream(path string, body []byte, contentType string) bool {
 	boundary, ok := multipartBoundary(contentType)
 	if !ok {
-		return bodyModel{}.Stream(body, contentType)
+		return bodyModel{}.Stream(path, body, contentType)
 	}
 	start, end, ok := formField(body, boundary, "stream")
 	return ok && string(body[start:end]) == "true"
@@ -120,7 +120,7 @@ func imagesUsage(u gjson.Result, op Operation) Usage {
 	return r
 }
 
-func (imagesProtocol) ErrorBody(code, msg string) []byte { return openAIErrorBody(code, msg) }
+func (imagesProtocol) ErrorBody(_ int, code, msg string) []byte { return openAIErrorBody(code, msg) }
 
 // multipartBoundary returns the boundary of a multipart/form-data
 // Content-Type; ok is false for any other content type.
