@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import {
   getJSON,
   isConfigView,
@@ -9,7 +9,7 @@ import {
   useKeyVersion,
   type RequestRow,
 } from "@/api"
-import { Dash, ErrorLine, FilterSelect, Mark, RangePicker, ToggleButton, pinTone, requestState } from "@/common"
+import { Dash, ErrorLine, FilterSelect, Mark, RangePicker, ToggleButton, cacheHit, outputSpeed, pinTone, requestState } from "@/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -17,7 +17,7 @@ import { Sheet, SheetContent } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { fmtClock, fmtDateTime, fmtInt, fmtUSD, query, rangeParams, type TimeRange } from "@/format"
+import { fmtClock, fmtDate, fmtDateTime, fmtInt, fmtPct, fmtSeconds, fmtUSD, query, rangeParams, type TimeRange } from "@/format"
 import { cn } from "@/lib/utils"
 import { RequestDetail } from "@/views/RequestDetail"
 
@@ -259,30 +259,29 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
                 <TableHead>Client model</TableHead>
                 <TableHead>Provider / upstream</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead>Stream</TableHead>
-                <TableHead className="text-right">Att.</TableHead>
                 <TableHead className="text-right">
-                  TTFB <Unit>ms</Unit>
+                  TTFB <Unit>s</Unit>
                 </TableHead>
                 <TableHead className="text-right">
-                  Total <Unit>ms</Unit>
+                  Total <Unit>s</Unit>
+                </TableHead>
+                <TableHead className="text-right">
+                  Speed <Unit>t/s</Unit>
                 </TableHead>
                 <TableHead className="text-right">Input</TableHead>
                 <TableHead className="text-right">Cache read</TableHead>
                 <TableHead className="text-right">Cache write</TableHead>
                 <TableHead className="text-right">Output</TableHead>
-                <TableHead className="text-right">Reasoning</TableHead>
                 <TableHead className="text-right">
                   Cost <Unit>USD</Unit>
                 </TableHead>
-                <TableHead>Pin</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
               {loading && rows.length === 0
                 ? Array.from({ length: 8 }, (_, i) => (
                     <TableRow key={i}>
-                      <TableCell colSpan={16}>
+                      <TableCell colSpan={COLUMNS}>
                         <Skeleton className="h-3.5 w-full" />
                       </TableCell>
                     </TableRow>
@@ -290,7 +289,7 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
                 : rows.map((r) => <Row key={r.id} r={r} selected={r.id === openId} arrived={arrived.has(r.id)} />)}
               {!loading && rows.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={16} className="h-24 text-center text-muted-foreground">
+                  <TableCell colSpan={COLUMNS} className="h-24 text-center text-muted-foreground">
                     No requests in this range{filtered ? " match these filters" : ""}.
                   </TableCell>
                 </TableRow>
@@ -339,6 +338,8 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
   )
 }
 
+const COLUMNS = 13
+
 function Unit({ children }: { children: string }) {
   return <span className="font-normal text-faint">{children}</span>
 }
@@ -350,6 +351,8 @@ function N({ v }: { v: number | null }) {
 function Row({ r, selected, arrived }: { r: RequestRow; selected: boolean; arrived: boolean }) {
   const state = requestState(r)
   const pin = parseRouting(r.routing_json)?.pin.state ?? "none"
+  const speed = outputSpeed(r)
+  const hit = cacheHit(r.input_tokens, r.cache_read_tokens, r.cache_write_tokens)
   const href = `#/requests/${r.id}`
   return (
     <TableRow
@@ -364,6 +367,7 @@ function Row({ r, selected, arrived }: { r: RequestRow; selected: boolean; arriv
         <Tooltip>
           <TooltipTrigger asChild>
             <a href={href} className="outline-none focus-visible:underline">
+              {!isToday(r.ts) && <span className="text-muted-foreground">{fmtDate(r.ts).slice(5)} </span>}
               {fmtClock(r.ts)}
             </a>
           </TooltipTrigger>
@@ -378,6 +382,7 @@ function Row({ r, selected, arrived }: { r: RequestRow; selected: boolean; arriv
           {r.operation !== "create" && (
             <Badge title={r.operation}>{r.operation === "count_tokens" ? "count" : r.operation}</Badge>
           )}
+          {r.stream && <span className="text-faint">stream</span>}
         </span>
       </TableCell>
       <TableCell className="font-medium">{r.client_model || <Dash />}</TableCell>
@@ -388,36 +393,54 @@ function Row({ r, selected, arrived }: { r: RequestRow; selected: boolean; arriv
         )}
       </TableCell>
       <TableCell>
-        <Mark tone={state.tone}>
-          <span className="num">{r.status}</span>
-          {state.note && <span className="text-muted-foreground">{state.note}</span>}
-        </Mark>
+        <span className="inline-flex items-baseline gap-3">
+          <Mark tone={state.tone}>
+            <span className="num">{r.status}</span>
+            {state.note && <span className="text-muted-foreground">{state.note}</span>}
+            {r.attempts > 1 && <span className="text-muted-foreground"><span className="num">{r.attempts}</span> attempts</span>}
+          </Mark>
+          {pin === "moved" && <Mark tone={pinTone(pin)}>pin moved</Mark>}
+        </span>
       </TableCell>
-      <TableCell className="text-muted-foreground">{r.stream ? "stream" : <Dash />}</TableCell>
-      <TableCell className={cn("num text-right", r.attempts > 1 && "text-warn-ink")}>{r.attempts}</TableCell>
-      <TableCell className="num text-right">
-        <N v={r.ttfb_ms} />
-      </TableCell>
-      <TableCell className="num text-right">{fmtInt(r.total_ms)}</TableCell>
+      <TableCell className="num text-right">{r.ttfb_ms === null ? <Dash /> : fmtSeconds(r.ttfb_ms)}</TableCell>
+      <TableCell className="num text-right">{fmtSeconds(r.total_ms)}</TableCell>
+      <TableCell className="num text-right">{speed === null ? <Dash /> : fmtInt(Math.round(speed))}</TableCell>
       <TableCell className="num text-right">
         <N v={r.input_tokens} />
       </TableCell>
       <TableCell className="num text-right">
-        <N v={r.cache_read_tokens} />
+        <Hint text={hit === null ? null : `${fmtPct(hit)} of the prompt from cache`}>
+          <N v={r.cache_read_tokens} />
+        </Hint>
       </TableCell>
       <TableCell className="num text-right">
         <N v={r.cache_write_tokens} />
       </TableCell>
       <TableCell className="num text-right">
-        <N v={r.output_tokens} />
-      </TableCell>
-      <TableCell className="num text-right">
-        <N v={r.reasoning_tokens} />
+        <Hint text={r.reasoning_tokens ? `includes ${fmtInt(r.reasoning_tokens)} reasoning` : null}>
+          <N v={r.output_tokens} />
+        </Hint>
       </TableCell>
       <TableCell className="num text-right">{r.cost_usd === null ? <Dash /> : fmtUSD(r.cost_usd)}</TableCell>
-      <TableCell>
-        {pin === "none" ? <Dash /> : pin === "moved" ? <Mark tone={pinTone(pin)}>moved</Mark> : <span className="text-muted-foreground">{pin}</span>}
-      </TableCell>
     </TableRow>
   )
+}
+
+// Hint shows text on hover over a cell value; without text, just the value.
+function Hint({ text, children }: { text: string | null; children: ReactNode }) {
+  if (text === null) return children
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span>{children}</span>
+      </TooltipTrigger>
+      <TooltipContent side="top" className="num">
+        {text}
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+function isToday(ts: string): boolean {
+  return fmtDate(ts) === fmtDate(new Date())
 }

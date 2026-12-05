@@ -250,7 +250,15 @@ type Aggregate struct {
 	CostUSD      float64 `json:"cost_usd"`
 	Unpriced     int64   `json:"unpriced"` // usage present but cost_usd NULL
 	NoUsage      int64   `json:"no_usage"` // usage_json NULL
+	// Output tokens and total_ms - attempts_ms, summed over the rows that have
+	// an output speed (speedCond).
+	SpeedOutput int64 `json:"speed_output_tokens"`
+	SpeedMS     int64 `json:"speed_ms"`
 }
+
+// speedCond selects the rows that have an output speed (docs/web-ui.md).
+const speedCond = `(operation = 'create' AND status BETWEEN 200 AND 299 AND outcome = 'completed'
+	AND output_tokens > 0 AND total_ms > attempts_ms)`
 
 const aggregateColumns = `COUNT(*),
 	COALESCE(SUM(` + errorCond + `), 0),
@@ -262,11 +270,13 @@ const aggregateColumns = `COUNT(*),
 	COALESCE(SUM(reasoning_tokens), 0),
 	COALESCE(SUM(cost_usd), 0),
 	COALESCE(SUM(cost_usd IS NULL AND usage_json IS NOT NULL), 0),
-	COALESCE(SUM(usage_json IS NULL), 0)`
+	COALESCE(SUM(usage_json IS NULL), 0),
+	COALESCE(SUM(CASE WHEN ` + speedCond + ` THEN output_tokens END), 0),
+	COALESCE(SUM(CASE WHEN ` + speedCond + ` THEN total_ms - attempts_ms END), 0)`
 
 func (a *Aggregate) fields() []any {
 	return []any{&a.Requests, &a.Errors, &a.Input, &a.CacheRead, &a.CacheWrite, &a.CacheWrite1h,
-		&a.Output, &a.Reasoning, &a.CostUSD, &a.Unpriced, &a.NoUsage}
+		&a.Output, &a.Reasoning, &a.CostUSD, &a.Unpriced, &a.NoUsage, &a.SpeedOutput, &a.SpeedMS}
 }
 
 // usageGroups maps a grouping name to its SQL key expression and its ORDER BY over
@@ -310,6 +320,8 @@ func (s *Store) Usage(f UsageFilter, by string) (rows []Aggregate, total Aggrega
 		total.CostUSD += a.CostUSD
 		total.Unpriced += a.Unpriced
 		total.NoUsage += a.NoUsage
+		total.SpeedOutput += a.SpeedOutput
+		total.SpeedMS += a.SpeedMS
 	}
 	if err := q.Err(); err != nil {
 		return nil, Aggregate{}, fmt.Errorf("usage by %s: %w", by, err)

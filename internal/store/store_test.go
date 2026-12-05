@@ -330,6 +330,42 @@ func TestUsage(t *testing.T) {
 	}
 }
 
+// The speed sums cover only delivered text creates with output, and time
+// only the committed attempt.
+func TestUsageSpeed(t *testing.T) {
+	s := openTest(t, 16)
+	ok := rowSpec{proto: "chat", op: "create", model: "m", provider: "p", status: 200, outcome: "completed", input: 10, out: 100}
+	rows := []struct {
+		spec          rowSpec
+		total, failed int64
+	}{
+		{ok, 2000, 0},   // counted: 100 tokens in 2 s
+		{ok, 1500, 500}, // counted: 100 tokens in the 1 s after a failed attempt
+		{func() rowSpec { r := ok; r.outcome = "truncated"; return r }(), 1000, 0},
+		{func() rowSpec { r := ok; r.outcome = "upstream_error_event"; return r }(), 1000, 0},
+		{func() rowSpec { r := ok; r.status = 499; r.outcome = "client_cancelled"; return r }(), 1000, 0},
+		{func() rowSpec { r := ok; r.status = 304; return r }(), 1000, 0},
+		{func() rowSpec { r := ok; r.proto, r.op = "images", "generate"; return r }(), 1000, 0},
+		{func() rowSpec { r := ok; r.out = 0; return r }(), 1000, 0},
+		{func() rowSpec { r := ok; r.noUsage = true; return r }(), 1000, 0},
+		{ok, 300, 300}, // no time left for the committed attempt
+	}
+	for i, r := range rows {
+		q := r.spec.request(i)
+		q.TotalMS, q.AttemptsMS = r.total, r.failed
+		s.Record(q)
+	}
+	flush(t, s, len(rows))
+
+	_, total, err := s.Usage(UsageFilter{}, "model")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total.SpeedOutput != 200 || total.SpeedMS != 3000 {
+		t.Fatalf("speed sums = %d tokens / %d ms, want 200 / 3000", total.SpeedOutput, total.SpeedMS)
+	}
+}
+
 func keys(rows []Aggregate) []string {
 	var out []string
 	for _, r := range rows {

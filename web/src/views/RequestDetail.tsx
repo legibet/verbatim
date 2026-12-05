@@ -12,11 +12,11 @@ import {
   type RequestRow,
   type Routing,
 } from "@/api"
-import { CopyButton, Dash, ErrorLine, Mark, pinTone, requestState } from "@/common"
+import { CopyButton, Dash, ErrorLine, Mark, cacheHit, outputSpeed, pinTone, requestState } from "@/common"
 import { Badge } from "@/components/ui/badge"
 import { SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
-import { fmtDateTime, fmtDuration, fmtInt, fmtPrice } from "@/format"
+import { fmtDateTime, fmtDuration, fmtInt, fmtPct, fmtPrice } from "@/format"
 import { cn } from "@/lib/utils"
 
 export function RequestDetail({ id }: { id: number }) {
@@ -40,6 +40,8 @@ export function RequestDetail({ id }: { id: number }) {
 
   const state = requestState(r)
   const routing = parseRouting(r.routing_json)
+  const speed = outputSpeed(r)
+  const hit = cacheHit(r.input_tokens, r.cache_read_tokens, r.cache_write_tokens)
   const attempts = parseAttempts(r.attempt_log)
 
   return (
@@ -87,6 +89,9 @@ export function RequestDetail({ id }: { id: number }) {
           <Fact label="In failed attempts">{r.attempts_ms > 0 ? fmtDuration(r.attempts_ms) : <Dash />}</Fact>
           <Fact label="Time to first byte">{r.ttfb_ms === null ? <Dash /> : fmtDuration(r.ttfb_ms)}</Fact>
           <Fact label="Total">{fmtDuration(r.total_ms)}</Fact>
+          <Fact label="Output speed">{speed === null ? <Dash /> : `${fmtInt(Math.round(speed))} tokens/s`}</Fact>
+          <Fact label="Cache hit">{hit === null ? <Dash /> : fmtPct(hit)}</Fact>
+          <Fact label="Reasoning tokens">{r.reasoning_tokens === null ? <Dash /> : fmtInt(r.reasoning_tokens)}</Fact>
           <Fact label="Affinity key">
             {r.affinity_key ? <span title={r.affinity_key}>{r.affinity_key.slice(0, 12)}</span> : <Dash />}
           </Fact>

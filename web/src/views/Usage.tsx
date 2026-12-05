@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import uPlot from "uplot"
 import "uplot/dist/uPlot.min.css"
 import { isConfigView, isObject, isUsageView, useApi, type Aggregate, type UsageView } from "@/api"
-import { Dash, ErrorLine, FilterSelect, RangePicker, SectionTitle } from "@/common"
+import { Dash, ErrorLine, FilterSelect, RangePicker, SectionTitle, cacheHit } from "@/common"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
-import { fmtInt, fmtUSD, query, rangeParams, type TimeRange } from "@/format"
+import { fmtInt, fmtPct, fmtUSD, query, rangeParams, type TimeRange } from "@/format"
 import { cn } from "@/lib/utils"
 
 type GroupBy = "model" | "provider" | "route" | "day"
@@ -133,6 +133,13 @@ const fmtCost = (v: number) => "$" + fmtUSD(v)
 // none has, the cost shows as a dash rather than $0.
 const priced = (a: Aggregate) => a.requests - a.unpriced - a.no_usage > 0
 
+const aggHit = (a: Aggregate) => cacheHit(a.input_tokens, a.cache_read_tokens, a.cache_write_tokens)
+const pct = (v: number | null) => (v === null ? <Dash /> : fmtPct(v))
+
+// speedOf divides summed tokens by summed time, so longer requests weigh more.
+const speedOf = (a: Aggregate) =>
+  a.speed_ms > 0 ? fmtInt(Math.round((a.speed_output_tokens * 1000) / a.speed_ms)) : <Dash />
+
 function Totals({ t }: { t: Aggregate }) {
   const cells: { label: string; value: ReactNode; tone?: string }[] = [
     { label: "Requests", value: fmtInt(t.requests) },
@@ -140,21 +147,23 @@ function Totals({ t }: { t: Aggregate }) {
     { label: "Input", value: fmtInt(t.input_tokens) },
     { label: "Cache read", value: fmtInt(t.cache_read_tokens) },
     { label: "Cache write", value: fmtInt(t.cache_write_tokens) },
+    { label: "Cache hit", value: pct(aggHit(t)) },
     { label: "Output", value: fmtInt(t.output_tokens) },
     { label: "Reasoning", value: fmtInt(t.reasoning_tokens) },
+    { label: "Speed t/s", value: speedOf(t) },
     { label: "Cost", value: priced(t) ? `$${fmtUSD(t.cost_usd)}` : <Dash /> },
   ]
   return (
     <div>
-      <div className="grid grid-cols-4 overflow-hidden rounded-lg border lg:grid-cols-8">
+      <div className="grid grid-cols-5 overflow-hidden rounded-lg border min-[1360px]:grid-cols-10">
         {cells.map((c, i) => (
           <div
             key={c.label}
             className={cn(
               "border-rule px-4 py-3",
-              i % 4 !== 0 && "border-l",
-              i >= 4 && "border-t lg:border-t-0",
-              i === 4 && "lg:border-l",
+              i % 5 !== 0 && "border-l",
+              i >= 5 && "border-t min-[1360px]:border-t-0",
+              i === 5 && "min-[1360px]:border-l",
             )}
           >
             <div className="text-[11.5px] text-muted-foreground">{c.label}</div>
@@ -184,8 +193,10 @@ function Breakdown({ rows, total, by }: { rows: Aggregate[]; total: Aggregate; b
     { label: "Input", get: (a) => fmtInt(a.input_tokens) },
     { label: "Cache read", get: (a) => fmtInt(a.cache_read_tokens) },
     { label: "Cache write", get: (a) => fmtInt(a.cache_write_tokens) },
+    { label: "Cache hit", get: (a) => pct(aggHit(a)) },
     { label: "Output", get: (a) => fmtInt(a.output_tokens) },
     { label: "Reasoning", get: (a) => fmtInt(a.reasoning_tokens) },
+    { label: "Speed t/s", get: speedOf },
     { label: "Cost USD", get: (a) => (priced(a) ? fmtUSD(a.cost_usd) : <Dash />) },
     { label: "Unpriced", get: (a) => (a.unpriced ? <span className="text-warn-ink">{fmtInt(a.unpriced)}</span> : <Dash />) },
     { label: "No usage", get: (a) => (a.no_usage ? fmtInt(a.no_usage) : <Dash />) },

@@ -19,7 +19,19 @@ export function fmtPrice(n: number): string {
   return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 4 })
 }
 
-// fmtDuration is for prose and detail panes; table columns show plain ms.
+const secFmt = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+
+// fmtSeconds is for table columns: two decimals, so durations align.
+export function fmtSeconds(ms: number): string {
+  if (ms > 0 && ms < 5) return "<0.01"
+  return secFmt.format(ms / 1000)
+}
+
+export function fmtPct(ratio: number): string {
+  return `${(ratio * 100).toFixed(1)}%`
+}
+
+// fmtDuration is for prose and detail panes; table columns use fmtSeconds.
 export function fmtDuration(ms: number): string {
   if (ms < 1000) return `${ms} ms`
   // Thresholds sit where rounding would carry into the next unit (9.995 s, 59.95 s).

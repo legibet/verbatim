@@ -49,6 +49,23 @@ export function requestState(r: RequestRow): { tone: Tone; note: string | null }
   return { tone: "ok", note: null }
 }
 
+// outputSpeed is a row's output tokens per second of total_ms - attempts_ms,
+// or null outside a completed 2xx create with output (docs/web-ui.md).
+export function outputSpeed(r: RequestRow): number | null {
+  const ms = r.total_ms - r.attempts_ms
+  if (r.operation !== "create" || r.status < 200 || r.status > 299 || r.outcome !== "completed") return null
+  if (r.output_tokens === null || r.output_tokens <= 0 || ms <= 0) return null
+  return (r.output_tokens * 1000) / ms
+}
+
+// cacheHit is the share of the prompt read from cache, or null without a
+// prompt count or when the upstream reported no cache details.
+export function cacheHit(input: number | null, read: number | null, write: number | null): number | null {
+  if (input === null || (read === null && write === null)) return null
+  const prompt = input + (read ?? 0) + (write ?? 0)
+  return prompt > 0 ? (read ?? 0) / prompt : null
+}
+
 export const pinTone = (state: string): Tone => (state === "moved" ? "info" : "none")
 
 export function ErrorLine({ error, onRetry }: { error: Error; onRetry?: () => void }) {

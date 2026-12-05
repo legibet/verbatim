@@ -21,11 +21,18 @@ An operations tool: restrained but finished, not a product dashboard and not a b
 
 ## Views
 
-- **Requests.** One row per request: time, protocol and operation, client model and where it went, status and outcome, stream flag, time to first byte and total, token columns, cost, attempts, pin state. Filters for time range, protocol, provider, route, status class, outcome, model substring, errors only. A live mode appends rows by polling.
-- **Request detail**, opened from a row. The routing explanation (route, candidates, order, ownership, pin state, breaker skips), the attempt timeline with error excerpts, the raw usage object, and the cost breakdown: each token column times its stored unit price, with the total and the price key.
-- **Usage.** Totals for the range and a breakdown by model, provider, route, or day, with a daily chart of cost and tokens. Every aggregate states how many requests had no price or no usage, and the view lists the model names that still have no price.
+- **Requests.** One row per request: time, protocol and operation with a stream marker, client model and where it went, status and outcome with the attempt count and a moved pin, time to first byte and total, output speed, token columns, cost. Hovering cache read shows the cache hit rate, hovering output the reasoning tokens. Filters for time range, protocol, provider, route, status class, outcome, model substring, errors only. A live mode appends rows by polling.
+- **Request detail**, opened from a row. Timing, output speed, cache hit rate, reasoning tokens, the routing explanation (route, candidates, order, ownership, pin state, breaker skips), the attempt timeline with error excerpts, the raw usage object, and the cost breakdown: each token column times its stored unit price, with the total and the price key.
+- **Usage.** Totals for the range and a breakdown by model, provider, route, or day, including cache hit rate and output speed, with a daily chart of cost and tokens. Every aggregate states how many requests had no price or no usage, and the view lists the model names that still have no price.
 - **Models.** The names `/v1/models` lists, in its order: per name, the protocols that list it and the route serving each, the first-tier providers, and the text price (a range when targets differ). A row expands to the targets per protocol with priority, upstream model, and price, looked up as a request's would be (text and image prices for an `images` target). Only targets whose endpoint lists their upstream model are shown, so an exact-name route that no endpoint lists has none. Below the table: pattern routes that list no name (they still route what they match) and endpoints whose last model-list fetch failed, with the error on hover. Actions: Sync prices, Fetch model lists.
 - **Providers.** Live state per endpoint: breaker (closed, open until when, half-open), consecutive counted failures, committed / failover / `upstream_error_event` counts over the last hour, active pins, model-list age or fetch error, dropped log rows. Below it, the served configuration, redacted, with Reload config.
+
+## Derived metrics
+
+The UI computes these from logged columns; an aggregate sums the columns first.
+
+- **Cache hit rate**: `cache_read / (input + cache_read + cache_write)`. A row whose upstream omits cache details has null cache columns and its whole prompt in `input_tokens` ([usage-and-pricing.md](usage-and-pricing.md#usage-extraction)): it shows no rate and counts as 0% in aggregates, as image requests do.
+- **Output speed**: `output_tokens / (total_ms − attempts_ms)` in tokens per second, as OpenRouter and Artificial Analysis define it: reasoning tokens and time to first token included. The time is measured at verbatim, so a long prefill or a slow client lowers it. Only a completed 2xx `create` with output has one.
 
 ## API
 

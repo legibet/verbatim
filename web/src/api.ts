@@ -81,6 +81,8 @@ export type Aggregate = {
   cost_usd: number
   unpriced: number
   no_usage: number
+  speed_output_tokens: number // summed over the rows that have an output speed
+  speed_ms: number // total_ms - attempts_ms, summed over the same rows
 }
 
 export type UsageView = {
