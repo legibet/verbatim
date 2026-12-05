@@ -272,7 +272,7 @@ func TestFullExample(t *testing.T) {
 
 // The annotated reference users copy must itself load without warnings.
 func TestShippedExample(t *testing.T) {
-	for _, v := range []string{"VERBATIM_KEY", "OPENAI_KEY", "ANTHROPIC_KEY", "MOONSHOT_KEY", "OPENROUTER_KEY", "RELAY_KEY", "DASHSCOPE_API_KEY"} {
+	for _, v := range []string{"VERBATIM_KEY", "OPENAI_KEY", "ANTHROPIC_KEY", "GEMINI_API_KEY", "MOONSHOT_KEY", "OPENROUTER_KEY", "RELAY_KEY", "DASHSCOPE_API_KEY"} {
 		t.Setenv(v, "secret-"+v)
 	}
 	data, err := os.ReadFile("../../verbatim.example.yaml")
