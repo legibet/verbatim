@@ -187,13 +187,16 @@ func TestWebSocketRoutingHalfOpenProbeReusesSocket(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	const (
-		create      = `{"type":"response.create","model":"m","stream_id":"probe"}`
-		created     = `{"type":"response.created","stream_id":"probe","response":{"id":"resp_probe"}}`
-		complete    = `{"type":"provider.complete"}`
-		completed   = `{"type":"response.completed","stream_id":"probe","response":{"id":"resp_probe"}}`
-		bootstrap   = `{"type":"response.completed","response":{"id":"resp_bootstrap"}}`
-		failedProbe = `{"type":"response.failed","response":{"error":{"message":"failed"}}}`
+		create     = `{"type":"response.create","model":"m","stream_id":"probe"}`
+		created    = `{"type":"response.created","stream_id":"probe","response":{"id":"resp_probe"}}`
+		complete   = `{"type":"provider.complete"}`
+		completed  = `{"type":"response.completed","stream_id":"probe","response":{"id":"resp_probe"}}`
+		bootstrap  = `{"type":"response.completed","response":{"id":"resp_bootstrap"}}`
+		notFound   = `{"type":"error","status":404,"error":{"code":"model_not_found","message":"missing"}}`
+		second     = `{"type":"response.create","model":"m","stream_id":"second"}`
+		secondDone = `{"type":"response.completed","stream_id":"second","response":{"id":"resp_second"}}`
 	)
+	probeStarted, releaseProbe := make(chan struct{}), make(chan struct{})
 	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -201,9 +204,25 @@ func TestWebSocketRoutingHalfOpenProbeReusesSocket(t *testing.T) {
 			return
 		}
 		defer conn.CloseNow()
-		if expectWebSocketFrame(t, ctx, conn, createFrame("m", "")) && writeWebSocketFrame(t, ctx, conn, bootstrap) &&
-			expectWebSocketFrame(t, ctx, conn, createFrame("m", "")) && writeWebSocketFrame(t, ctx, conn, failedProbe) &&
-			expectWebSocketFrame(t, ctx, conn, create) && writeWebSocketFrame(t, ctx, conn, created) &&
+		if !expectWebSocketFrame(t, ctx, conn, createFrame("m", "")) || !writeWebSocketFrame(t, ctx, conn, bootstrap) {
+			return
+		}
+		if !expectWebSocketFrame(t, ctx, conn, createFrame("m", "")) || !writeWebSocketFrame(t, ctx, conn, notFound) {
+			return
+		}
+		if !expectWebSocketFrame(t, ctx, conn, create) {
+			return
+		}
+		close(probeStarted)
+		select {
+		case <-releaseProbe:
+		case <-ctx.Done():
+			return
+		}
+		if !writeWebSocketFrame(t, ctx, conn, created) {
+			return
+		}
+		if expectWebSocketFrame(t, ctx, conn, second) && writeWebSocketFrame(t, ctx, conn, secondDone) &&
 			expectWebSocketFrame(t, ctx, conn, complete) && writeWebSocketFrame(t, ctx, conn, completed) {
 			_, _, _ = conn.Read(ctx)
 		}
@@ -218,20 +237,37 @@ routes:
 	conn, _ := dialResponsesWebSocket(t, ctx, g, "", nil)
 	expectSocketCreate(t, ctx, conn, createFrame("m", ""), bootstrap)
 	breakers.Failure("a.responses", nil)
-	expectSocketCreate(t, ctx, conn, createFrame("m", ""), failedProbe)
+	// A non-counted failover error releases the half-open probe without closing or counting.
+	expectSocketCreate(t, ctx, conn, createFrame("m", ""), notFound)
 	if state := breakers.State("a.responses"); state.State != "half_open" || state.Failures != 1 {
-		t.Errorf("breaker after failed probe = %+v, want half-open with the original failure", state)
+		t.Errorf("breaker after 404 probe = %+v, want half-open with the original failure", state)
 	}
-	expectSocketCreate(t, ctx, conn, create, created)
 
-	if !writeWebSocketFrame(t, ctx, conn, createFrame("m", "blocked")) {
+	// While the probe awaits its first event, another socket's create is blocked.
+	if !writeWebSocketFrame(t, ctx, conn, create) {
 		t.FailNow()
 	}
-	expectWebSocketError(t, ctx, conn, http.StatusBadGateway, "all_upstreams_open", "blocked")
-	expectSocketCreate(t, ctx, conn, complete, completed)
-	if state := breakers.State("a.responses"); state.State != "closed" || state.Failures != 0 {
-		t.Errorf("breaker after successful probe = %+v, want closed", state)
+	select {
+	case <-probeStarted:
+	case <-ctx.Done():
+		t.Fatal("probe did not reach upstream")
 	}
+	other, _ := dialResponsesWebSocket(t, ctx, g, "", nil)
+	if !writeWebSocketFrame(t, ctx, other, createFrame("m", "blocked")) {
+		t.FailNow()
+	}
+	expectWebSocketError(t, ctx, other, http.StatusBadGateway, "all_upstreams_open", "blocked")
+
+	// The first committed event closes the breaker immediately, before completion.
+	close(releaseProbe)
+	if !expectWebSocketFrame(t, ctx, conn, created) {
+		t.FailNow()
+	}
+	if state := breakers.State("a.responses"); state.State != "closed" || state.Failures != 0 {
+		t.Errorf("breaker after response.created = %+v, want closed", state)
+	}
+	expectSocketCreate(t, ctx, conn, second, secondDone)
+	expectSocketCreate(t, ctx, conn, complete, completed)
 	if got := up.count(); got != 1 {
 		t.Errorf("half-open probe made %d handshakes, want 1", got)
 	}

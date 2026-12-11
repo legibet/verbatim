@@ -28,9 +28,9 @@ A socket forwards to one upstream connection at a time. An existing connection g
 
 Within a route's priority tier, WebSocket selection uses its own round-robin counter if only some of the HTTP targets are eligible, and shares the HTTP counter if all are eligible.
 
-If selection needs another provider while a response is in flight, the create gets 409 `socket_busy`. Between responses verbatim can dial another provider and replaces the existing connection only after a successful handshake.
+If selection needs another provider while a response is in flight, the create gets 409 `socket_busy`. Between responses verbatim can dial another provider and replaces the existing connection only when the replacement commits its first turn event.
 
-Only handshakes fail over, using the [HTTP rules](#failover) plus HTTP 426. Each endpoint is dialed at most once per create. A forwarded create is never replayed.
+When no other response is in flight on the socket, a create fails over before its first turn event is forwarded to the client. Handshakes use the [HTTP rules](#failover) plus HTTP 426, and an endpoint whose handshake fails is not dialed again for that create. After `response.create` is sent, the attempt waits up to `header_timeout` for the first event belonging to the turn (non-turn frames such as heartbeats pass through without extending the deadline). A write failure, disconnect before the first turn event, `header_timeout`, or a failed first turn event whose top-level `status` matches the [HTTP failover rules](#failover) ends the attempt and moves to the next candidate; as in HTTP, replaying after a timeout or disconnect can run the request on more than one upstream. Once any other turn event is forwarded, or when another turn is already in flight on the socket, the create is never replayed.
 
 ## Attempt order
 
@@ -68,7 +68,7 @@ One breaker per endpoint. HTTP and WebSocket share the Responses endpoint's brea
 
 `breaker.failure_threshold` consecutive counted failures open the breaker for `breaker.cooldown`. After the cooldown exactly one request is admitted (half-open). A committed primary response closes the breaker and resets the counter; a counted failure reopens it for another cooldown. Any other end of the probe (a non-counted status, a client cancel, an auxiliary operation) leaves the breaker open with its cooldown elapsed, so the next request probes again.
 
-WebSocket dials use the same failure counting, and a successful handshake resets the breaker. Reusing an existing connection also requires breaker admission. An admitted half-open create closes the breaker when it reaches a terminal event without an upstream error. An error or disconnect releases the probe so another request can try it. Upstream events and disconnects after the handshake add no counted failures.
+WebSocket creates use the same failure counting across dial and the wait for the first turn event: a handshake alone does not reset the breaker. Transport errors before the first turn event (write failure, disconnect, `header_timeout`) and failover first events with a counted status feed the breaker; non-counted failover statuses release a half-open probe without counting. The first committed turn event closes the breaker and resets the counter for both dialed and reused connections. Events and disconnects after the first turn event add no counted failures.
 
 ## Exhaustion
 
@@ -78,6 +78,8 @@ For HTTP, when every candidate has failed or been skipped:
 - Otherwise verbatim answers 502 in the native error format, listing each candidate as `provider: error` (skipped ones as `breaker open`).
 
 Either way the response carries `x-verbatim-attempts: <n>`.
+
+For a Responses WebSocket, exhaustion works the same way: if the last attempted candidate returned a failover error event, that event goes to the client unchanged; otherwise verbatim sends an `error` event (`upstream_handshake_failed`, `all_upstreams_failed`, or `all_upstreams_open`).
 
 ## Model listing
 

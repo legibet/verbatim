@@ -37,7 +37,7 @@ Pins live in memory with LRU eviction and `affinity.ttl` expiry, refreshed on ev
 
 `count_tokens` and `search` follow an existing pin and never create or move one, so a search that fails over does not pull the conversation away from the upstream holding its prompt cache.
 
-On a WebSocket, `prefer` gives an eligible open connection precedence over a pin to another provider. In `strict` mode a pin among the candidates still determines the target. The first upstream event for the create commits the pin unless that event is `error` or `response.failed`. For HTTP, the pin commits with the response status and headers.
+On a WebSocket, `prefer` gives an eligible open connection precedence over a pin to another provider. In `strict` mode a pin among the candidates still determines the target. The first committed turn event commits the pin, just as response status and headers do for HTTP; a create that fails over and exhausts its candidates releases its reservation.
 
 ## Response ownership
 
@@ -45,7 +45,7 @@ A Responses client can continue a conversation by reference instead of replaying
 
 A request that carries `previous_response_id` must still match a route. Its only candidate is the recorded provider and upstream model, even if that target is no longer in the route. An unknown id or an owner without an endpoint for the requested transport yields 404 `unknown_response_id`. The owner's breaker still applies. Ownership rows follow `log.retention`.
 
-Owner continuations bypass pin selection. A WebSocket continuation refreshes the TTL of a live pin pointing to the same target when its first upstream event is neither `error` nor `response.failed`. An HTTP continuation leaves the pin's TTL alone.
+Owner continuations bypass pin selection. A WebSocket continuation refreshes the TTL of a live pin pointing to the same target when its first turn event commits. An HTTP continuation leaves the pin's TTL alone.
 
 A `conversation` id is not such a reference. Conversations are created through the Conversations API, which verbatim does not serve, so it has no record of which upstream holds one. A request that carries `conversation` is routed like any other, and session affinity is what keeps it on one upstream.
 
