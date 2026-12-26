@@ -382,6 +382,7 @@ type EndpointStats struct {
 	Committed   int64 // rows whose response headers came from this endpoint (ttfb_ms set)
 	Failover    int64 // attempts at this endpoint that were followed by another attempt
 	ErrorEvents int64 // committed rows with outcome upstream_error_event
+	Truncated   int64 // rows with outcome truncated
 }
 
 // EndpointStats counts, per endpoint, the requests since the given time. A
@@ -392,7 +393,8 @@ func (s *Store) EndpointStats(since time.Time) (map[Endpoint]EndpointStats, erro
 
 	q, err := s.r.Query(`SELECT provider, protocol,
 			SUM(ttfb_ms IS NOT NULL),
-			SUM(outcome = 'upstream_error_event')
+			SUM(outcome = 'upstream_error_event'),
+			SUM(outcome = 'truncated')
 		FROM requests WHERE ts >= ? AND provider IS NOT NULL GROUP BY provider, protocol`, ms)
 	if err != nil {
 		return nil, fmt.Errorf("endpoint stats: %w", err)
@@ -401,7 +403,7 @@ func (s *Store) EndpointStats(since time.Time) (map[Endpoint]EndpointStats, erro
 	for q.Next() {
 		var e Endpoint
 		var st EndpointStats
-		if err := q.Scan(&e.Provider, &e.Protocol, &st.Committed, &st.ErrorEvents); err != nil {
+		if err := q.Scan(&e.Provider, &e.Protocol, &st.Committed, &st.ErrorEvents, &st.Truncated); err != nil {
 			return nil, fmt.Errorf("endpoint stats: %w", err)
 		}
 		out[e] = st

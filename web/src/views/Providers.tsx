@@ -54,6 +54,7 @@ export function Providers() {
                 <TableHead className="text-right">Committed</TableHead>
                 <TableHead className="text-right">Failover</TableHead>
                 <TableHead className="text-right">Error events</TableHead>
+                <TableHead className="text-right">Truncated</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -82,6 +83,9 @@ export function Providers() {
                   </TableCell>
                   <TableCell className={cn("num text-right", e.error_events > 0 && "text-err-ink")}>
                     {e.error_events ? fmtInt(e.error_events) : <Dash />}
+                  </TableCell>
+                  <TableCell className={cn("num text-right", e.truncated > 0 && "text-err-ink")}>
+                    {e.truncated ? fmtInt(e.truncated) : <Dash />}
                   </TableCell>
                 </TableRow>
               ))}

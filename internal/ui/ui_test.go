@@ -358,7 +358,12 @@ func TestUsage(t *testing.T) {
 
 func TestProviders(t *testing.T) {
 	openUntil := time.Now().Add(20 * time.Second).Truncate(time.Second)
-	h := newServer(t, "", proxy.Stats{
+	cfg := loadConfig(t)
+	cfg.Server.APIKey = ""
+	rows := append(slices.Clone(testRows), row{
+		ago: 5 * time.Minute, proto: "chat", model: "gpt-x", provider: "beta", status: 200, outcome: "truncated",
+	})
+	stats := proxy.Stats{
 		Breakers: map[string]route.State{
 			"alpha.anthropic": {State: "open", Failures: 3, OpenUntil: openUntil},
 			"beta.chat":       {State: "closed", Failures: 1},
@@ -370,6 +375,11 @@ func TestProviders(t *testing.T) {
 			"beta.chat":       {Fetched: time.Now().Add(-90 * time.Second)},
 		},
 		LogDropped: 7,
+	}
+	h := New(Options{
+		Store:  newStore(t, rows),
+		Stats:  func() proxy.Stats { return stats },
+		Config: func() *config.Config { return cfg },
 	})
 	rec := get(t, h, "/ui/api/providers", "")
 	v := decode[ProvidersView](t, rec)
@@ -379,7 +389,7 @@ func TestProviders(t *testing.T) {
 	alphaAnth, alphaChat, beta, gamma := v.Endpoints[0], v.Endpoints[1], v.Endpoints[2], v.Endpoints[3]
 	if alphaAnth.Provider != "alpha" || alphaAnth.Protocol != "anthropic" || alphaAnth.Breaker.State != "open" ||
 		alphaAnth.Breaker.OpenUntil == nil || !alphaAnth.Breaker.OpenUntil.Equal(openUntil) ||
-		alphaAnth.Pins != 4 || alphaAnth.Committed != 3 || alphaAnth.Failover != 0 || alphaAnth.ErrorEvents != 1 || alphaAnth.ModelsAgeS != nil ||
+		alphaAnth.Pins != 4 || alphaAnth.Committed != 3 || alphaAnth.Failover != 0 || alphaAnth.ErrorEvents != 1 || alphaAnth.Truncated != 0 || alphaAnth.ModelsAgeS != nil ||
 		alphaAnth.ModelsError != "GET https://alpha.example/anthropic/v1/models: HTTP 404" {
 		t.Errorf("alpha anthropic %+v", alphaAnth)
 	}
@@ -389,15 +399,16 @@ func TestProviders(t *testing.T) {
 	// alpha's chat endpoint failed over once and is counted apart from its
 	// anthropic endpoint.
 	if alphaChat.Provider != "alpha" || alphaChat.Protocol != "chat" || alphaChat.Breaker.State != "closed" ||
-		alphaChat.Failover != 1 || alphaChat.Committed != 0 || alphaChat.Pins != 0 {
+		alphaChat.Failover != 1 || alphaChat.Committed != 0 || alphaChat.Truncated != 0 || alphaChat.Pins != 0 {
 		t.Errorf("alpha chat %+v", alphaChat)
 	}
 	if beta.Breaker.State != "closed" || beta.Breaker.Failures != 1 || beta.Breaker.OpenUntil != nil ||
-		beta.ModelsAgeS == nil || *beta.ModelsAgeS < 90 || *beta.ModelsAgeS > 91 || beta.ModelsError != "" || beta.Committed != 2 || beta.Failover != 0 {
+		beta.ModelsAgeS == nil || *beta.ModelsAgeS < 90 || *beta.ModelsAgeS > 91 || beta.ModelsError != "" ||
+		beta.Committed != 3 || beta.Failover != 0 || beta.ErrorEvents != 0 || beta.Truncated != 1 {
 		t.Errorf("beta %+v", beta)
 	}
 	// An endpoint with no live state at all still appears.
-	if gamma.Provider != "gamma" || gamma.Protocol != "responses" || gamma.Breaker.State != "closed" || gamma.Pins != 0 || gamma.ModelsAgeS != nil || gamma.Committed != 0 {
+	if gamma.Provider != "gamma" || gamma.Protocol != "responses" || gamma.Breaker.State != "closed" || gamma.Pins != 0 || gamma.ModelsAgeS != nil || gamma.Committed != 0 || gamma.Truncated != 0 {
 		t.Errorf("gamma %+v", gamma)
 	}
 	if !strings.Contains(rec.Body.String(), `"models_age_s":null`) || !strings.Contains(rec.Body.String(), `"open_until":null`) {

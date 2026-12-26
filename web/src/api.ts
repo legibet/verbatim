@@ -103,6 +103,7 @@ export type EndpointView = {
   committed: number
   failover: number
   error_events: number
+  truncated: number
 }
 
 export type ProvidersView = { endpoints: EndpointView[]; log_dropped: number; pins_total: number }

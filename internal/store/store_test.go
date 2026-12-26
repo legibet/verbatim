@@ -381,7 +381,13 @@ func TestEndpointStats(t *testing.T) {
 	// but nothing was committed.
 	s.Record(rowSpec{at: 28 * time.Hour, proto: "chat", op: "create", model: "gpt-5.5", route: "gpt-*", provider: "openai",
 		status: 499, outcome: "client_cancelled", noUsage: true, noTTFB: true}.request(len(fixture)))
-	flush(t, s, len(fixture)+1)
+	// Committed stream truncated mid-body, and an uncommitted busy WebSocket
+	// turn whose upstream dropped before its first event.
+	s.Record(rowSpec{at: 29 * time.Hour, proto: "chat", op: "create", model: "gpt-5.5", route: "gpt-*", provider: "openai",
+		status: 200, outcome: "truncated", noUsage: true}.request(len(fixture) + 1))
+	s.Record(rowSpec{at: 30 * time.Hour, proto: "responses", op: "create", model: "gpt-5.5", route: "gpt-*", provider: "relay",
+		status: 200, outcome: "truncated", noUsage: true, noTTFB: true}.request(len(fixture) + 2))
+	flush(t, s, len(fixture)+3)
 	got, err := s.EndpointStats(base.Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -389,9 +395,9 @@ func TestEndpointStats(t *testing.T) {
 	// relay failed over once under chat and once under responses.
 	want := map[Endpoint]EndpointStats{
 		{"moonshot", "anthropic"}: {Committed: 2},
-		{"openai", "chat"}:        {Committed: 2, ErrorEvents: 1},
+		{"openai", "chat"}:        {Committed: 3, ErrorEvents: 1, Truncated: 1},
 		{"relay", "chat"}:         {Failover: 1},
-		{"relay", "responses"}:    {Failover: 1},
+		{"relay", "responses"}:    {Failover: 1, Truncated: 1},
 	}
 	if !maps.Equal(got, want) {
 		t.Fatalf("got %v, want %v", got, want)

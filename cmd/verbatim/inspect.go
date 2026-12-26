@@ -403,7 +403,7 @@ func status(args []string) int {
 
 	t := newTable(column{name: "PROVIDER"}, column{name: "PROTOCOL"}, column{name: "BREAKER"},
 		column{"FAILURES", true}, column{name: "OPEN UNTIL"}, column{"PINS", true}, column{"MODELS AGE", true},
-		column{"COMMITTED", true}, column{"FAILOVER", true}, column{"ERROR EVENTS", true})
+		column{"COMMITTED", true}, column{"FAILOVER", true}, column{"ERROR EVENTS", true}, column{"TRUNCATED", true})
 	var lines [][]string
 	for _, e := range v.Endpoints {
 		openUntil := "-"
@@ -418,9 +418,9 @@ func status(args []string) int {
 			age = "failing"
 		}
 		lines = append(lines, []string{e.Provider, e.Protocol, e.Breaker.State, strconv.Itoa(e.Breaker.Failures), openUntil,
-			strconv.Itoa(e.Pins), age, count(e.Committed), count(e.Failover), count(e.ErrorEvents)})
+			strconv.Itoa(e.Pins), age, count(e.Committed), count(e.Failover), count(e.ErrorEvents), count(e.Truncated)})
 	}
 	t.print(os.Stdout, lines, true)
-	fmt.Printf("\npins: %d   log rows dropped: %d   (COMMITTED, FAILOVER and ERROR EVENTS cover the last hour)\n", v.PinsTotal, v.LogDropped)
+	fmt.Printf("\npins: %d   log rows dropped: %d   (COMMITTED, FAILOVER, ERROR EVENTS and TRUNCATED cover the last hour)\n", v.PinsTotal, v.LogDropped)
 	return 0
 }

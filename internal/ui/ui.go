@@ -340,6 +340,7 @@ type EndpointView struct {
 	Committed   int64       `json:"committed"`
 	Failover    int64       `json:"failover"`
 	ErrorEvents int64       `json:"error_events"`
+	Truncated   int64       `json:"truncated"`
 }
 
 // BreakerView is an endpoint's circuit breaker state.
@@ -372,6 +373,7 @@ func (s *server) providers(w http.ResponseWriter, r *http.Request) {
 				Committed:   c.Committed,
 				Failover:    c.Failover,
 				ErrorEvents: c.ErrorEvents,
+				Truncated:   c.Truncated,
 			}
 			if b, ok := st.Breakers[ep]; ok {
 				ev.Breaker = BreakerView{State: b.State, Failures: b.Failures}
