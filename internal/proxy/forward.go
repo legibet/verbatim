@@ -408,12 +408,7 @@ func (x *exchange) attemptAll(body []byte, order []route.Candidate) {
 		x.attempts = append(x.attempts, a)
 		x.verdict(endpoint, probe, counted(resp.StatusCode))
 		failures = append(failures, fmt.Sprintf("%s: HTTP %d", c.Provider, resp.StatusCode))
-		switch resp.StatusCode {
-		case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
-			slog.Warn("upstream refused the request; check the provider's key, base_url and model name",
-				"provider", c.Provider, "url", req.URL.Redacted(), "upstream_model", c.Model, "status", resp.StatusCode,
-				"request_id", x.row.RequestID)
-		}
+		warnUpstreamRefused(c.Provider, req.URL.Redacted(), c.Model, resp.StatusCode, x.row.RequestID)
 		if x.r.Context().Err() != nil {
 			// The client left while the failed body was read: nothing more is
 			// attempted, and nothing is returned to it.
@@ -456,6 +451,18 @@ func counted(status int) bool {
 		return true
 	}
 	return false
+}
+
+func warnUpstreamRefused(provider, rawURL, upstreamModel string, status int, requestID string) {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusNotFound:
+		args := []any{"provider", provider}
+		if rawURL != "" {
+			args = append(args, "url", rawURL)
+		}
+		args = append(args, "upstream_model", upstreamModel, "status", status, "request_id", requestID)
+		slog.Warn("upstream refused the request; check the provider's key, base_url and model name", args...)
+	}
 }
 
 // verdict reports a failed or verdict-less attempt to the breaker.
