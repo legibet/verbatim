@@ -1,6 +1,7 @@
 package config
 
 import (
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -966,5 +967,33 @@ func TestLoadLenient(t *testing.T) {
 	}
 	if _, err := LoadLenient(write(t, "log:\n  path: /tmp/v.db\n")); err != nil {
 		t.Errorf("config without providers: %v", err)
+	}
+}
+
+func TestPricingCacheFile(t *testing.T) {
+	tests := []struct {
+		raw    string
+		want   string
+		wantOK bool
+	}{
+		{"https://a/v1/prices.json", "prices.json", true},
+		{"https://b/prices", "prices.json", true},
+		{"https://a/v1/prices/", "prices.json", true},
+		{"https://a/v1/prices.json?raw=1", "prices.json", true},
+		{"https://x/", "", false},
+		{"https://x", "", false},
+		{"https://x/.", "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.raw, func(t *testing.T) {
+			u, err := url.Parse(tt.raw)
+			if err != nil {
+				t.Fatalf("url.Parse(%q): %v", tt.raw, err)
+			}
+			got, ok := PricingCacheFile(u)
+			if got != tt.want || ok != tt.wantOK {
+				t.Errorf("PricingCacheFile(%q) = (%q, %v), want (%q, %v)", tt.raw, got, ok, tt.want, tt.wantOK)
+			}
+		})
 	}
 }
