@@ -259,6 +259,30 @@ func TestRequestsFilters(t *testing.T) {
 	}
 }
 
+func TestRequestFilterEffectiveLimit(t *testing.T) {
+	tests := []struct {
+		name  string
+		limit int
+		want  int
+	}{
+		{"negative", -5, 100},
+		{"zero", 0, 100},
+		{"minimum positive", 1, 1},
+		{"in range", 50, 50},
+		{"default value", 100, 100},
+		{"maximum", 1000, 1000},
+		{"above maximum", 1001, 1000},
+		{"far above maximum", 5000, 1000},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := (RequestFilter{Limit: tt.limit}).EffectiveLimit(); got != tt.want {
+				t.Fatalf("RequestFilter{Limit: %d}.EffectiveLimit() = %d, want %d", tt.limit, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestUsage(t *testing.T) {
 	s := openTest(t, 16)
 	seed(t, s)
