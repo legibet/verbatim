@@ -403,22 +403,46 @@ func (s *responsesSocket) createIdle(ctx context.Context, x *exchange, body []by
 		reuse := c.Provider == s.provider && !reusedFailed
 		var trial *websocket.Conn
 		if !reuse {
-			res := s.dialIdleCandidate(ctx, x, c, endpoint, probe, a, start)
-			if res.aborted {
-				return res.err, false
-			}
-			if res.stop {
-				lastEvent = nil
-				status, code, message = res.status, res.code, res.message
-				break
-			}
-			if res.conn == nil {
+			conn, resp, err := s.dial(ctx, x, c.TargetID)
+			if err != nil {
+				a.MS = time.Since(start).Milliseconds()
+				var respBody []byte
+				if resp != nil {
+					a.Status = resp.StatusCode
+					if resp.Body != nil {
+						respBody, _ = io.ReadAll(resp.Body) // Dial retains at most 1 KiB on failure.
+						resp.Body.Close()
+					}
+				}
+				if aborted, rerr := s.abortIdleAttempt(ctx, x, c.Provider, endpoint, probe, a, nil); aborted {
+					return rerr, false
+				}
 				dialFailed[c.Provider] = true
 				lastEvent = nil
-				status, code, message = res.status, res.code, res.message
+				status, code, message = http.StatusBadGateway, "all_upstreams_failed", err.Error()
+				if resp != nil {
+					a.Excerpt = excerpt(respBody, resp.Header, x.rt.cfg.Log.ErrorExcerptBytes)
+					if resp.StatusCode >= 400 {
+						status, code = resp.StatusCode, "upstream_handshake_failed"
+						if len(respBody) > 0 {
+							message = string(respBody)
+						}
+					}
+				}
+				if a.Status < 400 {
+					a.Error = message
+				}
+				x.attempts = append(x.attempts, a)
+				x.verdict(endpoint, probe, resp == nil || counted(a.Status))
+				warnSocketRefused(c.Provider, c.Model, a.Status, x.row.RequestID)
+				// 426 means this endpoint has no WebSocket; another candidate may.
+				if a.Status >= 400 && a.Status != http.StatusUpgradeRequired && !failover(a.Status, s.rt.cfg.Providers[c.Provider].FailoverOn) {
+					break
+				}
 				continue
 			}
-			trial = res.conn
+			conn.SetReadLimit(max(32<<20, s.rt.cfg.Server.MaxBodyBytes))
+			trial = conn
 		}
 
 		timeout := s.rt.cfg.Providers[c.Provider].Endpoints[string(protocol.Responses)].HeaderTimeout.Std()
@@ -479,62 +503,6 @@ func (s *responsesSocket) createIdle(ctx context.Context, x *exchange, body []by
 	x.fail(status, code, message)
 	x.record()
 	return s.replyError(ctx, x.row.Status, x.failure.code, x.failure.message, streamID), false
-}
-
-type dialOutcome struct {
-	conn    *websocket.Conn
-	aborted bool
-	err     error
-	stop    bool // non-failover handshake status; stop trying further candidates
-	status  int
-	code    string
-	message string
-}
-
-func (s *responsesSocket) dialIdleCandidate(
-	ctx context.Context, x *exchange, c route.Candidate, endpoint string,
-	probe *route.Probe, a attemptJSON, start time.Time,
-) dialOutcome {
-	conn, resp, err := s.dial(ctx, x, c.TargetID)
-	if err == nil {
-		conn.SetReadLimit(max(32<<20, s.rt.cfg.Server.MaxBodyBytes))
-		return dialOutcome{conn: conn}
-	}
-	a.MS = time.Since(start).Milliseconds()
-	var respBody []byte
-	if resp != nil {
-		a.Status = resp.StatusCode
-		if resp.Body != nil {
-			respBody, _ = io.ReadAll(resp.Body) // Dial retains at most 1 KiB on failure.
-			resp.Body.Close()
-		}
-	}
-	if aborted, rerr := s.abortIdleAttempt(ctx, x, c.Provider, endpoint, probe, a, nil); aborted {
-		return dialOutcome{aborted: true, err: rerr}
-	}
-	out := dialOutcome{
-		status:  http.StatusBadGateway,
-		code:    "all_upstreams_failed",
-		message: err.Error(),
-	}
-	if resp != nil {
-		a.Excerpt = excerpt(respBody, resp.Header, x.rt.cfg.Log.ErrorExcerptBytes)
-		if resp.StatusCode >= 400 {
-			out.status, out.code = resp.StatusCode, "upstream_handshake_failed"
-			if len(respBody) > 0 {
-				out.message = string(respBody)
-			}
-		}
-	}
-	if a.Status < 400 {
-		a.Error = out.message
-	}
-	x.attempts = append(x.attempts, a)
-	x.verdict(endpoint, probe, resp == nil || counted(a.Status))
-	warnSocketRefused(c.Provider, c.Model, a.Status, x.row.RequestID)
-	// 426 means this endpoint has no WebSocket; another candidate may.
-	out.stop = a.Status >= 400 && a.Status != http.StatusUpgradeRequired && !failover(a.Status, s.rt.cfg.Providers[c.Provider].FailoverOn)
-	return out
 }
 
 // createBusy forwards a create on an already-busy upstream socket without
@@ -800,6 +768,8 @@ func (s *responsesSocket) recordOwner(x *exchange, responseID, provider, model s
 	return true
 }
 
+// failSocketWrite logs a failed write to the client: cut by shutdown, or the
+// client went away.
 func (x *exchange) failSocketWrite(ctx context.Context, err error) {
 	if errors.Is(context.Cause(ctx), errShutdown) {
 		x.truncated(errShutdown.Error())
