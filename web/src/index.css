@@ -1,22 +1,8 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "@fontsource-variable/mona-sans/wdth.css";
-
-/* Commit Mono, woff2 only: the fontsource CSS also ships .woff fallbacks. */
-@font-face {
-  font-family: "Commit Mono";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 400;
-  src: url("../node_modules/@fontsource/commit-mono/files/commit-mono-latin-400-normal.woff2") format("woff2");
-}
-@font-face {
-  font-family: "Commit Mono";
-  font-style: normal;
-  font-display: swap;
-  font-weight: 500;
-  src: url("../node_modules/@fontsource/commit-mono/files/commit-mono-latin-500-normal.woff2") format("woff2");
-}
+@import "@fontsource/commit-mono/latin-400.css";
+@import "@fontsource/commit-mono/latin-500.css";
 
 @custom-variant dark (@media (prefers-color-scheme: dark));
 
