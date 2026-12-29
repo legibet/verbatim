@@ -146,9 +146,12 @@ type socketMessage struct {
 
 // A full read requires an inflight slot. At capacity, keep only enough text
 // to recognize a control message or recover a stream ID for the error.
-func (s *responsesSocket) readClient(ctx context.Context, disconnected context.CancelCauseFunc) <-chan socketMessage {
+func (s *responsesSocket) readClient(ctx context.Context, disconnected context.CancelCauseFunc) (<-chan socketMessage, <-chan struct{}) {
 	out := make(chan socketMessage)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
+		idle := s.rt.cfg.Server.IdleTimeout.Std()
 		for {
 			typ, r, err := s.client.Reader(ctx)
 			if err != nil {
@@ -156,17 +159,24 @@ func (s *responsesSocket) readClient(ctx context.Context, disconnected context.C
 				return
 			}
 			m := socketMessage{typ: typ, admitted: s.h.acquireSlot(s.rt.cfg.Server.MaxInflight)}
+			ir := &idleBody{
+				r:        r,
+				d:        idle,
+				onExpire: func() { disconnected(errClientReadIdle) },
+				err:      errClientReadIdle,
+			}
 			switch {
 			case m.admitted:
-				m.data, err = io.ReadAll(r)
+				m.data, err = io.ReadAll(ir)
 			case typ == websocket.MessageText:
-				m.data, err = io.ReadAll(io.LimitReader(r, saturatedControlBytes+1))
+				m.data, err = io.ReadAll(io.LimitReader(ir, saturatedControlBytes+1))
 				if err == nil && len(m.data) > saturatedControlBytes {
-					_, err = io.Copy(io.Discard, r)
+					_, err = io.Copy(io.Discard, ir)
 				}
 			default:
-				_, err = io.Copy(io.Discard, r)
+				_, err = io.Copy(io.Discard, ir)
 			}
+			ir.stop()
 			if err == nil {
 				select {
 				case out <- m:
@@ -183,11 +193,11 @@ func (s *responsesSocket) readClient(ctx context.Context, disconnected context.C
 			return
 		}
 	}()
-	return out
+	return out, done
 }
 
 func (s *responsesSocket) relay(ctx context.Context, cancel context.CancelCauseFunc) {
-	client := s.readClient(ctx, cancel)
+	client, clientDone := s.readClient(ctx, cancel)
 	defer s.timer.Stop()
 	retired := s.rt.retired
 	var err error
@@ -231,6 +241,8 @@ func (s *responsesSocket) relay(ctx context.Context, cancel context.CancelCauseF
 		closePeer(s.client, err)
 	}
 	cancel(err)
+	_ = s.client.CloseNow()
+	<-clientDone // the client reader has released any admitted slot
 	if s.upDone != nil {
 		<-s.upDone // the upstream reader has finished its bookkeeping
 	}

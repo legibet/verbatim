@@ -143,3 +143,137 @@ routes:
 		t.Fatal(err)
 	}
 }
+
+func TestResponsesWebSocketFragmentIdleTimeout(t *testing.T) {
+	const (
+		create    = `{"type":"response.create","model":"m"}`
+		created   = `{"type":"response.created","response":{"id":"resp_1"}}`
+		completed = `{"type":"response.completed","response":{"id":"resp_1"}}`
+	)
+
+	t.Run("admitted fragment stalls", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost {
+				reply(http.StatusOK, `{}`)(w, r)
+				return
+			}
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				t.Errorf("upstream accept: %v", err)
+				return
+			}
+			defer conn.CloseNow()
+			<-ctx.Done()
+		})
+		g := newGateway(t, "server:\n  max_inflight: 1\n  idle_timeout: 100ms\nproviders:\n"+websocketProvider("a", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+		conn, _ := dialResponsesWebSocket(t, ctx, g, "", nil)
+		writer, err := conn.Writer(ctx, websocket.MessageText)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(writer, `{"type":"response.create","model":`+strings.Repeat(" ", 64<<10)); err != nil {
+			t.Fatal(err)
+		}
+		// Never close writer: the gateway must disconnect after idle_timeout
+		// and release the inflight slot.
+		if _, body, err := conn.Read(ctx); err == nil || ctx.Err() != nil {
+			t.Fatalf("read = %q, %v; want disconnect after idle_timeout", body, err)
+		}
+		if !g.h.Wait(2 * time.Second) {
+			t.Fatal("gateway did not finish stalled WebSocket")
+		}
+		if n := g.h.inflight.Load(); n != 0 {
+			t.Fatalf("inflight = %d, want 0", n)
+		}
+		if res := g.post(t, responsesWebSocketPath, `{"model":"m"}`); res.status != http.StatusOK {
+			t.Fatalf("HTTP request after stalled fragment = %d %s, want 200", res.status, res.body)
+		}
+	})
+
+	t.Run("saturated fragment stalls", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		finish := make(chan struct{})
+		up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				t.Errorf("upstream accept: %v", err)
+				return
+			}
+			defer conn.CloseNow()
+			if !expectWebSocketFrame(t, ctx, conn, create) || !writeWebSocketFrame(t, ctx, conn, created) {
+				return
+			}
+			select {
+			case <-finish:
+				writeWebSocketFrame(t, ctx, conn, completed)
+			case <-ctx.Done():
+			}
+		})
+		g := newGateway(t, "server:\n  max_inflight: 1\n  idle_timeout: 100ms\nproviders:\n"+websocketProvider("a", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+		busy, _ := dialResponsesWebSocket(t, ctx, g, "", nil)
+		slow, _ := dialResponsesWebSocket(t, ctx, g, "", nil)
+		if !writeWebSocketFrame(t, ctx, busy, create) || !expectWebSocketFrame(t, ctx, busy, created) {
+			t.FailNow()
+		}
+		writer, err := slow.Writer(ctx, websocket.MessageText)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(writer, `{"type":"response.create","model":`+strings.Repeat(" ", 64<<10)); err != nil {
+			t.Fatal(err)
+		}
+		// Keep the busy upstream turn alive by finishing it before its own
+		// upstream idle_timeout fires, while slow stays stalled past idle_timeout.
+		time.Sleep(50 * time.Millisecond)
+		close(finish)
+		if !expectWebSocketFrame(t, ctx, busy, completed) {
+			t.FailNow()
+		}
+		if _, body, err := slow.Read(ctx); err == nil || ctx.Err() != nil {
+			t.Fatalf("slow read = %q, %v; want disconnect after idle_timeout", body, err)
+		}
+	})
+
+	t.Run("idle between turns stays open", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+			conn, err := websocket.Accept(w, r, nil)
+			if err != nil {
+				t.Errorf("upstream accept: %v", err)
+				return
+			}
+			defer conn.CloseNow()
+			for range 2 {
+				if !expectWebSocketFrame(t, ctx, conn, create) || !writeWebSocketFrame(t, ctx, conn, completed) {
+					return
+				}
+			}
+		})
+		g := newGateway(t, "server:\n  max_inflight: 1\n  idle_timeout: 100ms\nproviders:\n"+websocketProvider("a", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+		conn, _ := dialResponsesWebSocket(t, ctx, g, "", nil)
+		if !writeWebSocketFrame(t, ctx, conn, create) || !expectWebSocketFrame(t, ctx, conn, completed) {
+			t.FailNow()
+		}
+		// Wait well past idle_timeout between turns; socket must stay open.
+		time.Sleep(250 * time.Millisecond)
+		if !writeWebSocketFrame(t, ctx, conn, create) || !expectWebSocketFrame(t, ctx, conn, completed) {
+			t.FailNow()
+		}
+	})
+}

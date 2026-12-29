@@ -28,9 +28,12 @@ server:
   header_timeout: 60s               # default; waiting for upstream response headers
   idle_timeout: 120s                # default; upstream body inactivity before the
                                     # stream is cut (long prompts with big caches can
-                                    # take over a minute to first byte: raise if needed)
-                                    # Also bounds WebSocket writes and upstream
-                                    # inactivity while a response is pending.
+                                    # take over a minute to first byte: raise if needed).
+                                    # Also bounds HTTP request body reads, HTTP response
+                                    # writes, fragmented WebSocket client message reads,
+                                    # WebSocket writes, and upstream inactivity while a
+                                    # response is pending (idle WebSockets between turns
+                                    # have no deadline).
 
 # ---------------------------------------------------------------------------
 # providers: one upstream service each (a vendor's API, a relay), with one

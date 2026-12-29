@@ -180,7 +180,7 @@ func (x *exchange) run() {
 	}
 	defer x.h.inflight.Add(-1)
 
-	body, err := io.ReadAll(http.MaxBytesReader(x.w, x.r.Body, rt.cfg.Server.MaxBodyBytes))
+	body, err := x.readBody()
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			x.fail(http.StatusRequestEntityTooLarge, "body_too_large", fmt.Sprintf("request body exceeds %d bytes", rt.cfg.Server.MaxBodyBytes))
@@ -604,7 +604,12 @@ func copyEndToEnd(dst, src http.Header, drop ...string) {
 // timeout, and closes it.
 func (x *exchange) drain(resp *http.Response) *failedResponse {
 	defer resp.Body.Close()
-	b := &idleBody{rc: resp.Body, d: x.rt.cfg.Server.IdleTimeout.Std()}
+	b := &idleBody{
+		r:        resp.Body,
+		d:        x.rt.cfg.Server.IdleTimeout.Std(),
+		onExpire: func() { _ = resp.Body.Close() },
+		err:      errIdle,
+	}
 	defer b.stop()
 	body, err := io.ReadAll(io.LimitReader(b, maxErrorBody+1))
 	complete := err == nil && len(body) <= maxErrorBody
@@ -650,7 +655,11 @@ func upstreamRequestID(h http.Header) *string {
 func (x *exchange) returnLast(last *failedResponse) {
 	x.writeHead(last.status, last.header, last.trailer)
 	x.row.Error = new(excerpt(last.body, last.header, x.rt.cfg.Log.ErrorExcerptBytes))
-	switch _, err := x.w.Write(last.body); {
+	rc := http.NewResponseController(x.w)
+	_ = rc.SetWriteDeadline(time.Now().Add(x.rt.cfg.Server.IdleTimeout.Std()))
+	_, err := x.w.Write(last.body)
+	_ = rc.SetWriteDeadline(time.Time{})
+	switch {
 	case err != nil:
 		x.cancelled("client went away: " + err.Error())
 	case !last.complete:
@@ -694,7 +703,13 @@ func (x *exchange) commit(resp *http.Response, c route.Candidate) {
 		}
 	}
 	rc := http.NewResponseController(x.w)
-	body := &idleBody{rc: resp.Body, d: x.rt.cfg.Server.IdleTimeout.Std()}
+	idle := x.rt.cfg.Server.IdleTimeout.Std()
+	body := &idleBody{
+		r:        resp.Body,
+		d:        idle,
+		onExpire: func() { _ = resp.Body.Close() },
+		err:      errIdle,
+	}
 	defer body.stop()
 	buf := make([]byte, 32<<10)
 	for {
@@ -708,12 +723,16 @@ func (x *exchange) commit(resp *http.Response, c route.Candidate) {
 			if len(errBody) < errMax {
 				errBody = append(errBody, chunk[:min(n, errMax-len(errBody))]...)
 			}
-			if _, werr := x.w.Write(chunk); werr != nil {
-				x.cancelled("client went away: " + werr.Error())
-				break
+			_ = rc.SetWriteDeadline(time.Now().Add(idle))
+			_, werr := x.w.Write(chunk)
+			if werr == nil {
+				if ferr := rc.Flush(); ferr != nil && !errors.Is(ferr, http.ErrNotSupported) {
+					werr = ferr
+				}
 			}
-			if ferr := rc.Flush(); ferr != nil && !errors.Is(ferr, http.ErrNotSupported) {
-				x.cancelled("client went away: " + ferr.Error())
+			_ = rc.SetWriteDeadline(time.Time{})
+			if werr != nil {
+				x.cancelled("client went away: " + werr.Error())
 				break
 			}
 		}
@@ -788,12 +807,13 @@ func (x *exchange) fail(status int, code, msg string) {
 	x.row.Error = new(code + ": " + msg)
 }
 
-// cancelled records that the client went away. If nothing was written yet,
-// the connection is aborted so that net/http does not send an implicit 200.
+// cancelled records that the client went away. The connection is aborted so
+// that net/http neither sends an implicit 200 nor finishes a partial response
+// cleanly.
 func (x *exchange) cancelled(msg string) {
-	x.row.Outcome, x.row.Error = outcomeClientCancelled, &msg
+	x.row.Outcome, x.row.Error, x.abort = outcomeClientCancelled, &msg, true
 	if !x.committed {
-		x.row.Status, x.abort = statusClientClosed, true
+		x.row.Status = statusClientClosed
 	}
 }
 
@@ -820,32 +840,76 @@ func (x *exchange) record() {
 		"status", x.row.Status, "outcome", x.row.Outcome, "attempts", x.row.Attempts, "total_ms", x.row.TotalMS)
 }
 
-// errIdle is returned by idleBody once the idle timeout has fired.
-var errIdle = errors.New("upstream body idle timeout")
+var (
+	// errIdle is returned by idleBody once an upstream idle timeout has fired.
+	errIdle = errors.New("upstream body idle timeout")
+	// errClientReadIdle is returned when a client body or WebSocket message
+	// stalls for server.idle_timeout between reads.
+	errClientReadIdle = errors.New("client body idle timeout")
+)
 
-// idleBody closes the upstream body when one Read waits longer than d
+// readBody reads the HTTP request body bounded by max_body_bytes and a rolling
+// server.idle_timeout per Read. It uses ResponseController.SetReadDeadline when
+// supported and falls back to an idle timer otherwise.
+func (x *exchange) readBody() ([]byte, error) {
+	idle := x.rt.cfg.Server.IdleTimeout.Std()
+	maxBody := http.MaxBytesReader(x.w, x.r.Body, x.rt.cfg.Server.MaxBodyBytes)
+	rc := http.NewResponseController(x.w)
+	if err := rc.SetReadDeadline(time.Now().Add(idle)); err == nil {
+		body, rerr := io.ReadAll(&deadlineReader{r: maxBody, rc: rc, d: idle})
+		if rerr == nil {
+			_ = rc.SetReadDeadline(time.Time{})
+		}
+		return body, rerr
+	} else if !errors.Is(err, http.ErrNotSupported) {
+		return nil, err
+	}
+	b := &idleBody{
+		r:        maxBody,
+		d:        idle,
+		onExpire: func() { _ = maxBody.Close() },
+		err:      errClientReadIdle,
+	}
+	defer b.stop()
+	return io.ReadAll(b)
+}
+
+type deadlineReader struct {
+	r  io.Reader
+	rc *http.ResponseController
+	d  time.Duration
+}
+
+func (r *deadlineReader) Read(p []byte) (int, error) {
+	_ = r.rc.SetReadDeadline(time.Now().Add(r.d))
+	return r.r.Read(p)
+}
+
+// idleBody invokes onExpire when one Read waits longer than d
 // (server.idle_timeout). The timer runs only while a Read is in progress,
-// so a slow client is not mistaken for a stalled upstream.
+// so a slow peer on the other side is not mistaken for a stall here.
 type idleBody struct {
-	rc      io.ReadCloser
-	d       time.Duration
-	timer   *time.Timer
-	expired atomic.Bool
+	r        io.Reader
+	d        time.Duration
+	onExpire func()
+	err      error
+	timer    *time.Timer
+	expired  atomic.Bool
 }
 
 func (b *idleBody) Read(p []byte) (int, error) {
 	if b.timer == nil {
 		b.timer = time.AfterFunc(b.d, func() {
 			b.expired.Store(true)
-			b.rc.Close()
+			b.onExpire()
 		})
 	} else {
 		b.timer.Reset(b.d)
 	}
-	n, err := b.rc.Read(p)
+	n, err := b.r.Read(p)
 	b.timer.Stop()
 	if b.expired.Load() {
-		return n, errIdle
+		return n, b.err
 	}
 	return n, err
 }

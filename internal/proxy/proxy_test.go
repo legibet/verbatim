@@ -1970,3 +1970,178 @@ routes:
 		t.Fatalf("owner without the endpoint: got %d %v, a %d, b %d", res.status, res.header, a.count(), b.count())
 	}
 }
+
+func TestSlowBodyIdleTimeoutReleasesSlot(t *testing.T) {
+	up := newUpstream(t, reply(http.StatusOK, `{"id":"ok"}`))
+	g := newGateway(t, "server:\n  max_inflight: 1\n  idle_timeout: 100ms\nproviders:\n"+prov("a", "chat", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	// Client 1 sends headers and a partial body, then stalls.
+	conn, err := net.Dial("tcp", g.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := fmt.Fprintf(conn, "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: 100\r\n\r\n{\"model\":\"m\""); err != nil {
+		t.Fatal(err)
+	}
+	// The gateway aborts the connection once idle_timeout fires.
+	conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	got, readErr := io.ReadAll(conn)
+	if len(got) != 0 || errors.Is(readErr, os.ErrDeadlineExceeded) {
+		t.Fatalf("stalled client received %q (%v), want aborted empty response", got, readErr)
+	}
+	if !g.h.Wait(2 * time.Second) {
+		t.Fatal("gateway did not finish aborted slow-body request")
+	}
+	if n := g.h.inflight.Load(); n != 0 {
+		t.Fatalf("inflight = %d, want 0", n)
+	}
+	row := onlyRow(t, g)
+	if row.Status != statusClientClosed || row.Outcome != outcomeClientCancelled {
+		t.Errorf("row: status %d, outcome %s, err %v; want 499 client_cancelled", row.Status, row.Outcome, deref(row.Error))
+	}
+
+	// Healthy client 2 now succeeds.
+	if res := g.post(t, "/v1/chat/completions", chatBody); res.status != http.StatusOK {
+		t.Fatalf("healthy client got %d %s, want 200", res.status, res.body)
+	}
+
+	// A slow-but-progressing body succeeds (rolling deadline), and the cleared
+	// read deadline lets a keep-alive connection sit idle past idle_timeout.
+	client := &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 1}}
+	defer client.CloseIdleConnections()
+	pr, pw := io.Pipe()
+	go func() {
+		defer pw.Close()
+		for _, part := range []string{`{"mod`, `el":`, `"m",`, `"stream":`, `false}`} {
+			time.Sleep(35 * time.Millisecond)
+			if _, err := io.WriteString(pw, part); err != nil {
+				return
+			}
+		}
+	}()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, g.URL+"/v1/chat/completions", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("rolling slow body failed: %v", err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("rolling slow body status = %d, want 200", resp.StatusCode)
+	}
+
+	time.Sleep(150 * time.Millisecond)
+	req2, err := http.NewRequestWithContext(t.Context(), http.MethodPost, g.URL+"/v1/chat/completions", strings.NewReader(chatBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := client.Do(req2)
+	if err != nil {
+		t.Fatalf("keep-alive request after idle failed: %v", err)
+	}
+	io.Copy(io.Discard, resp2.Body)
+	resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("keep-alive status = %d, want 200", resp2.StatusCode)
+	}
+}
+
+func TestSlowBodyIdleTimeoutFallback(t *testing.T) {
+	up := newUpstream(t, reply(http.StatusOK, `{"id":"ok"}`))
+	g := newGateway(t, "server:\n  max_inflight: 1\n  idle_timeout: 100ms\nproviders:\n"+prov("a", "chat", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	go func() { _, _ = io.WriteString(pw, `{"model":"m"`) }()
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", pr)
+	rec := httptest.NewRecorder()
+	var recovered any
+	func() {
+		defer func() { recovered = recover() }()
+		g.h.ServeHTTP(rec, req)
+	}()
+	if err, ok := recovered.(error); !ok || !errors.Is(err, http.ErrAbortHandler) {
+		t.Fatalf("panic = %v, want http.ErrAbortHandler", recovered)
+	}
+	if n := g.h.inflight.Load(); n != 0 {
+		t.Fatalf("inflight = %d, want 0", n)
+	}
+	row := onlyRow(t, g)
+	if row.Status != statusClientClosed || row.Outcome != outcomeClientCancelled {
+		t.Errorf("row: status %d, outcome %s, err %v; want 499 client_cancelled", row.Status, row.Outcome, deref(row.Error))
+	}
+}
+
+func TestSlowResponseWriterIdleTimeout(t *testing.T) {
+	upClosed := make(chan struct{})
+	chunk := "data: " + strings.Repeat("x", 64<<10) + "\n\n"
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if !gjson.GetBytes(body, "stream").Bool() {
+			reply(http.StatusOK, `{"id":"ok"}`)(w, r)
+			return
+		}
+		defer close(upClosed)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher := w.(http.Flusher)
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			default:
+			}
+			if _, err := io.WriteString(w, chunk); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	})
+	g := newGateway(t, "server:\n  max_inflight: 1\n  idle_timeout: 100ms\nproviders:\n"+prov("a", "chat", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	// Client 1 sends a streaming request and never reads the response.
+	conn, err := net.Dial("tcp", g.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	reqBody := `{"model":"m","stream":true}`
+	if _, err := fmt.Fprintf(conn, "POST /v1/chat/completions HTTP/1.1\r\nHost: x\r\nContent-Length: %d\r\n\r\n%s", len(reqBody), reqBody); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case <-upClosed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("upstream body was not closed after downstream write idle_timeout")
+	}
+	if !g.h.Wait(2 * time.Second) {
+		t.Fatal("gateway did not finish stalled response writer")
+	}
+	if n := g.h.inflight.Load(); n != 0 {
+		t.Fatalf("inflight = %d, want 0", n)
+	}
+	row := onlyRow(t, g)
+	if row.Status != http.StatusOK || row.Outcome != outcomeClientCancelled {
+		t.Errorf("row: status %d, outcome %s, err %v; want 200 client_cancelled", row.Status, row.Outcome, deref(row.Error))
+	}
+
+	// Healthy client 2 succeeds once the slot is freed.
+	if res := g.post(t, "/v1/chat/completions", chatBody); res.status != http.StatusOK {
+		t.Fatalf("healthy client got %d %s, want 200", res.status, res.body)
+	}
+}
