@@ -338,7 +338,8 @@ func (s *responsesSocket) fromClient(ctx context.Context, m socketMessage) error
 	if connected != "" && !x.rt.breakers.WouldAdmit(config.EndpointName(connected, string(protocol.Responses))) {
 		connected = ""
 	}
-	order := x.targets(m.data, true, connected)
+	meta := x.proto.Inspect(x.r.URL.Path, m.data, x.r.Header.Get("Content-Type"))
+	order := x.targets(m.data, meta, true, connected)
 	if len(order) == 0 {
 		x.record()
 		return s.replyError(ctx, x.row.Status, x.failure.code, x.failure.message, event.StreamID)

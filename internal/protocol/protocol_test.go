@@ -1,8 +1,10 @@
 package protocol
 
 import (
+	"crypto/sha256"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -291,15 +293,16 @@ func TestPrefixForHash(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := Lookup(tt.id).PrefixForHash([]byte(tt.body))
+			got, ok := Lookup(tt.id).PrefixHash([]byte(tt.body))
 			if tt.want == "" {
 				if ok {
-					t.Fatalf("ok = true (%q), want false", got)
+					t.Fatalf("ok = true (%x), want false", got)
 				}
 				return
 			}
-			if !ok || string(got) != tt.want {
-				t.Fatalf("got %q, %v; want %q", got, ok, tt.want)
+			want := sha256.Sum256([]byte(tt.want))
+			if !ok || got != want {
+				t.Fatalf("got %x, %v; want %x (from %q)", got, ok, want, tt.want)
 			}
 		})
 	}
@@ -429,5 +432,91 @@ func TestModelList(t *testing.T) {
 				t.Fatalf("got %#v, %q; want %#v, %q", ids, next, tt.ids, tt.next)
 			}
 		})
+	}
+}
+
+func TestInspect(t *testing.T) {
+	t.Run("matches individual lookups and clones strings", func(t *testing.T) {
+		body := []byte(`{"model":"gpt-5.6","stream":true,"previous_response_id":"resp_123","input":"hi"}`)
+		p := Lookup(Responses)
+		meta := p.Inspect("/v1/responses", body, "application/json")
+		// Mutate body in place to ensure Inspect cloned returned strings.
+		for i := range body {
+			body[i] = 'X'
+		}
+		if meta.Model != "gpt-5.6" || meta.ModelErr != nil || !meta.Stream || meta.ContinuationRef != "resp_123" {
+			t.Fatalf("Inspect = %+v, want model=gpt-5.6 stream=true prev=resp_123", meta)
+		}
+	})
+
+	t.Run("first key wins on duplicates and non-object fails", func(t *testing.T) {
+		meta := Lookup(Chat).Inspect("/v1/chat/completions", []byte(`{"model":"first","stream":true,"model":"second","stream":false}`), "application/json")
+		if meta.Model != "first" || meta.ModelErr != nil || !meta.Stream || meta.ContinuationRef != "" {
+			t.Fatalf("Inspect = %+v, want first/true", meta)
+		}
+		bad := Lookup(Responses).Inspect("/v1/responses", []byte(`[{"model":"x"}]`), "application/json")
+		if bad.ModelErr == nil {
+			t.Fatal("expected error for JSON array body")
+		}
+	})
+
+	t.Run("gemini path metadata", func(t *testing.T) {
+		meta := Lookup(Gemini).Inspect("/v1beta/models/gemini-4-carbon:streamGenerateContent", []byte(`{"model":"ignored"}`), "application/json")
+		if meta.Model != "gemini-4-carbon" || meta.ModelErr != nil || !meta.Stream || meta.ContinuationRef != "" {
+			t.Fatalf("Gemini Inspect = %+v", meta)
+		}
+	})
+}
+
+func TestReadResponsesEvent(t *testing.T) {
+	t.Run("non-terminal delta clones strings", func(t *testing.T) {
+		raw := []byte(`{"type":"response.output_text.delta","stream_id":"s1","response":{"id":"resp_1"},"delta":"hi"}`)
+		ev := ReadResponsesEvent(raw)
+		for i := range raw {
+			raw[i] = 'X'
+		}
+		if ev.Type != "response.output_text.delta" || ev.StreamID != "s1" || ev.ResponseID != "resp_1" || ev.Terminal || ev.Failed {
+			t.Fatalf("ReadResponsesEvent = %+v", ev)
+		}
+	})
+
+	t.Run("terminal response.failed extracts error status and usage", func(t *testing.T) {
+		raw := []byte(`{"type":"response.failed","stream_id":"s2","status":500,"response":{"id":"resp_2","error":{"code":"server_error"},"usage":{"input_tokens":10,"output_tokens":2}}}`)
+		ev := ReadResponsesEvent(raw)
+		if !ev.Terminal || !ev.Failed || ev.Status != 500 || ev.ResponseID != "resp_2" || ev.Error != `{"code":"server_error"}` {
+			t.Fatalf("ReadResponsesEvent = %+v", ev)
+		}
+		if ev.Usage.Input == nil || *ev.Usage.Input != 10 || ev.Usage.Output == nil || *ev.Usage.Output != 2 {
+			t.Fatalf("Usage = %+v", ev.Usage)
+		}
+	})
+
+	t.Run("top-level error event", func(t *testing.T) {
+		raw := []byte(`{"type":"error","status":429,"error":{"code":"rate_limit"}}`)
+		ev := ReadResponsesEvent(raw)
+		if !ev.Terminal || !ev.Failed || ev.Status != 429 || ev.Error != `{"code":"rate_limit"}` {
+			t.Fatalf("ReadResponsesEvent = %+v", ev)
+		}
+	})
+}
+
+func BenchmarkResponsesLargeBodyScans4MiB(b *testing.B) {
+	padding := strings.Repeat("a", 4<<20)
+	body := []byte(`{"type":"response.create","stream_id":"s1","model":"gpt-5.6","stream":true,"instructions":"You are helpful.","input":[{"role":"user","content":"hello"},{"role":"assistant","content":"` + padding + `"}]}`)
+	p := Lookup(Responses)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		meta := p.Inspect("/v1/responses", body, "application/json")
+		if meta.Model != "gpt-5.6" || !meta.Stream {
+			b.Fatalf("unexpected meta: %+v", meta)
+		}
+		if _, ok := p.PrefixHash(body); !ok {
+			b.Fatal("expected prefix hash")
+		}
+		ev := ReadResponsesEvent(body)
+		if ev.Type != "response.create" {
+			b.Fatalf("unexpected event: %+v", ev)
+		}
 	}
 }

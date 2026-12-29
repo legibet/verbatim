@@ -33,11 +33,16 @@ func (st *usageState) set(u gjson.Result, normalize func(gjson.Result) Usage) {
 // observeFunc folds one JSON object of a response into st. For a stream it is
 // called once per event with the SSE event name; for a whole body it is called
 // once with an empty event name.
-type observeFunc func(st *usageState, event string, obj gjson.Result)
+type observeFunc func(st *usageState, event []byte, obj gjson.Result)
 
-func newUsageParser(stream bool, observe observeFunc) UsageParser {
+// prefilterFunc is a zero-allocation check run before gjson.ValidBytes and
+// gjson.ParseBytes on each SSE event. Returning false skips parsing when the
+// event cannot carry usage, response ID updates, or errors.
+type prefilterFunc func(st *usageState, event, data []byte) bool
+
+func newUsageParser(stream bool, observe observeFunc, prefilter prefilterFunc) UsageParser {
 	if stream {
-		return &streamParser{observe: observe}
+		return &streamParser{observe: observe, prefilter: prefilter}
 	}
 	return &bodyParser{observe: observe}
 }
@@ -87,11 +92,12 @@ func (e *stringElider) filter(dst, src []byte) []byte {
 
 // streamParser parses each server-sent event as it completes.
 type streamParser struct {
-	elider  stringElider
-	buf     []byte // the filtered form of the latest write
-	sse     sseSplitter
-	observe observeFunc
-	st      usageState
+	elider    stringElider
+	buf       []byte // the filtered form of the latest write
+	sse       sseSplitter
+	observe   observeFunc
+	prefilter prefilterFunc
+	st        usageState
 }
 
 func (p *streamParser) Write(b []byte) {
@@ -99,7 +105,10 @@ func (p *streamParser) Write(b []byte) {
 	p.sse.write(p.buf, p.event)
 }
 
-func (p *streamParser) event(name string, data []byte) {
+func (p *streamParser) event(name, data []byte) {
+	if p.prefilter != nil && !p.prefilter(&p.st, name, data) {
+		return
+	}
 	if gjson.ValidBytes(data) {
 		p.observe(&p.st, name, gjson.ParseBytes(data))
 	}
@@ -132,7 +141,7 @@ func (p *bodyParser) state() *usageState {
 	if p.st == nil {
 		p.st = &usageState{}
 		if !p.overflow && gjson.ValidBytes(p.buf) {
-			p.observe(p.st, "", gjson.ParseBytes(p.buf))
+			p.observe(p.st, nil, gjson.ParseBytes(p.buf))
 		}
 	}
 	return p.st

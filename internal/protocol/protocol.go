@@ -3,7 +3,10 @@
 // response body and contains no translation logic of any kind.
 package protocol
 
-import "net/http"
+import (
+	"crypto/sha256"
+	"net/http"
+)
 
 type ID string
 
@@ -62,6 +65,14 @@ type UsageParser interface {
 	ErrorEvent() bool
 }
 
+// RequestMeta holds the request fields verbatim inspects before dispatch.
+type RequestMeta struct {
+	Model           string
+	ModelErr        error
+	Stream          bool
+	ContinuationRef string
+}
+
 // Protocol describes one wire protocol. Implementations are stateless.
 type Protocol interface {
 	ID() ID
@@ -79,6 +90,9 @@ type Protocol interface {
 	// the page after the cursor ModelList returned. Protocols whose lists
 	// are paged ask for the largest page they allow.
 	ModelsPath(after string) string
+	// Inspect reads the model name, stream flag, and continuation reference
+	// of a request in one pass.
+	Inspect(path string, body []byte, contentType string) RequestMeta
 	// Model extracts the model name from a request: from its path for
 	// gemini, from its body otherwise. contentType is the request's
 	// Content-Type, which tells a multipart body (images).
@@ -92,10 +106,10 @@ type Protocol interface {
 	// DefaultHeaders adds the headers the protocol requires when the client
 	// did not send them (anthropic-version only).
 	DefaultHeaders(h http.Header)
-	// PrefixForHash returns the exact bytes of the system field and the first
-	// user-role message (docs/affinity.md); ok is false when there is no user
-	// message.
-	PrefixForHash(body []byte) (prefix []byte, ok bool)
+	// PrefixHash returns the SHA-256 of the protocol id, the system field,
+	// and the first user-role message as exact bytes sent (docs/affinity.md);
+	// ok is false when there is no user message.
+	PrefixHash(body []byte) (sum [sha256.Size]byte, ok bool)
 	// ContinuationRef returns a server-side state reference the request
 	// continues from (Responses previous_response_id).
 	ContinuationRef(body []byte) (id string, ok bool)

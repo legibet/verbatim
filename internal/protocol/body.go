@@ -1,11 +1,14 @@
 package protocol
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"slices"
 	"strings"
+	"unsafe"
 
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
@@ -15,8 +18,18 @@ import (
 // that carry the model name and the stream flag in the JSON body.
 type bodyModel struct{}
 
-func (bodyModel) Model(_ string, body []byte, _ string) (string, error) {
-	m := gjson.GetBytes(body, "model")
+// parseObjectUnsafe wraps body as a zero-copy gjson.Result for read-only
+// scanning within a single call. Callers must clone any string extracted from
+// the result before returning so no reference to body escapes.
+func parseObjectUnsafe(body []byte) (gjson.Result, bool) {
+	if len(body) == 0 {
+		return gjson.Result{}, false
+	}
+	root := gjson.Parse(unsafe.String(unsafe.SliceData(body), len(body)))
+	return root, root.IsObject()
+}
+
+func parseModelResult(m gjson.Result) (string, error) {
 	switch {
 	case !m.Exists():
 		return "", errors.New(`request body has no "model" field`)
@@ -25,7 +38,39 @@ func (bodyModel) Model(_ string, body []byte, _ string) (string, error) {
 	case m.Str == "":
 		return "", errors.New(`request body "model" is empty`)
 	}
-	return m.Str, nil
+	return strings.Clone(m.Str), nil
+}
+
+func (bodyModel) Inspect(_ string, body []byte, _ string) RequestMeta {
+	root, ok := parseObjectUnsafe(body)
+	if !ok {
+		return RequestMeta{ModelErr: errors.New(`request body has no "model" field`)}
+	}
+	var modelRes, streamRes gjson.Result
+	var seenModel, seenStream bool
+	root.ForEach(func(k, v gjson.Result) bool {
+		switch k.Str {
+		case "model":
+			if !seenModel {
+				modelRes, seenModel = v, true
+			}
+		case "stream":
+			if !seenStream {
+				streamRes, seenStream = v, true
+			}
+		}
+		return !(seenModel && seenStream)
+	})
+	model, err := parseModelResult(modelRes)
+	return RequestMeta{
+		Model:    model,
+		ModelErr: err,
+		Stream:   streamRes.Type == gjson.True,
+	}
+}
+
+func (bodyModel) Model(_ string, body []byte, _ string) (string, error) {
+	return parseModelResult(gjson.GetBytes(body, "model"))
 }
 
 func (bodyModel) SetModel(body []byte, _, model string) ([]byte, error) {
@@ -40,20 +85,23 @@ func (bodyModel) Stream(_ string, body []byte, _ string) bool {
 	return gjson.GetBytes(body, "stream").Type == gjson.True
 }
 
-// hashPrefix lays out the affinity hash input described in docs/affinity.md:
-// the protocol id, the system field, and the first user message, as the exact
-// bytes the client sent, separated by NUL bytes.
-func hashPrefix(id ID, system, user gjson.Result) ([]byte, bool) {
+// hashPrefix computes the SHA-256 of the affinity hash input described in
+// docs/affinity.md: the protocol id, the system field, and the first user
+// message, as the exact bytes the client sent, separated by NUL bytes.
+func hashPrefix(id ID, system, user gjson.Result) ([sha256.Size]byte, bool) {
 	if !user.Exists() {
-		return nil, false
+		return [sha256.Size]byte{}, false
 	}
-	b := make([]byte, 0, len(id)+len(system.Raw)+len(user.Raw)+2)
-	b = append(b, id...)
-	b = append(b, 0)
-	b = append(b, system.Raw...)
-	b = append(b, 0)
-	b = append(b, user.Raw...)
-	return b, true
+	h := sha256.New()
+	var nul [1]byte
+	_, _ = io.WriteString(h, string(id))
+	_, _ = h.Write(nul[:])
+	_, _ = io.WriteString(h, system.Raw)
+	_, _ = h.Write(nul[:])
+	_, _ = io.WriteString(h, user.Raw)
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum, true
 }
 
 // firstWithRole returns the first element of the array list whose "role" is

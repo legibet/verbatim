@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 
@@ -25,21 +27,123 @@ func (chatProtocol) ModelsPath(after string) string { return openAIModelsPath(af
 
 func (chatProtocol) DefaultHeaders(http.Header) {}
 
-func (chatProtocol) PrefixForHash(body []byte) ([]byte, bool) {
-	messages := gjson.GetBytes(body, "messages")
-	return hashPrefix(Chat, firstWithRole(messages, "system", "developer"), firstWithRole(messages, "user"))
+func (chatProtocol) PrefixHash(body []byte) ([sha256.Size]byte, bool) {
+	root, ok := parseObjectUnsafe(body)
+	if !ok {
+		return [sha256.Size]byte{}, false
+	}
+	var messages gjson.Result
+	root.ForEach(func(k, v gjson.Result) bool {
+		if k.Str == "messages" {
+			messages = v
+			return false
+		}
+		return true
+	})
+	var sys, user gjson.Result
+	if messages.IsArray() {
+		messages.ForEach(func(_, m gjson.Result) bool {
+			r := m.Get("role")
+			if r.Type != gjson.String {
+				return true
+			}
+			switch r.Str {
+			case "system", "developer":
+				if !sys.Exists() {
+					sys = m
+				}
+			case "user":
+				if !user.Exists() {
+					user = m
+				}
+			}
+			return !(sys.Exists() && user.Exists())
+		})
+	}
+	return hashPrefix(Chat, sys, user)
 }
 
 func (chatProtocol) ContinuationRef([]byte) (string, bool) { return "", false }
 
 func (chatProtocol) NewUsageParser(_ Operation, stream bool) UsageParser {
-	return newUsageParser(stream, observeChat)
+	return newUsageParser(stream, observeChat, prefilterChat)
+}
+
+func prefilterChat(st *usageState, _, data []byte) bool {
+	if st.id == "" || bytes.Contains(data, []byte(`"error"`)) || hasNonNullField(data, []byte(`"usage"`)) {
+		return true
+	}
+	return !sameUniqueStringField(data, []byte(`"id"`), st.id)
+}
+
+// hasNonNullField reports whether data contains key followed by a colon and a
+// value other than literal null.
+func hasNonNullField(data, key []byte) bool {
+	for i := 0; i < len(data); {
+		j := bytes.Index(data[i:], key)
+		if j < 0 {
+			return false
+		}
+		p := skipJSONSpace(data, i+j+len(key))
+		if p >= len(data) || data[p] != ':' {
+			i += j + len(key)
+			continue
+		}
+		p = skipJSONSpace(data, p+1)
+		if p+4 <= len(data) && string(data[p:p+4]) == "null" && (p+4 == len(data) || !isJSONIdent(data[p+4])) {
+			i = p + 4
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// sameUniqueStringField reports whether key is absent from data, or appears
+// exactly once with an unescaped JSON string value equal to want. Any
+// ambiguity returns false so the caller falls back to full JSON parsing.
+func sameUniqueStringField(data, key []byte, want string) bool {
+	j := bytes.Index(data, key)
+	if j < 0 {
+		return true
+	}
+	// If key appears more than once (e.g. nested tool_calls[].id), fall back.
+	if bytes.Contains(data[j+len(key):], key) {
+		return false
+	}
+	p := skipJSONSpace(data, j+len(key))
+	if p >= len(data) || data[p] != ':' {
+		return false
+	}
+	p = skipJSONSpace(data, p+1)
+	if p >= len(data) || data[p] != '"' {
+		return false
+	}
+	p++
+	if p+len(want) >= len(data) || data[p+len(want)] != '"' {
+		return false
+	}
+	if string(data[p:p+len(want)]) != want {
+		return false
+	}
+	return bytes.IndexByte(data[p:p+len(want)], '\\') < 0
+}
+
+func skipJSONSpace(b []byte, i int) int {
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') {
+		i++
+	}
+	return i
+}
+
+func isJSONIdent(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
 }
 
 // observeChat reads a completion object or a stream chunk. In a stream the
 // last chunk with a non-null usage wins; it usually has "choices": [] and
 // arrives just before [DONE].
-func observeChat(st *usageState, _ string, obj gjson.Result) {
+func observeChat(st *usageState, _ []byte, obj gjson.Result) {
 	if id := obj.Get("id"); id.Type == gjson.String {
 		st.id = id.Str
 	}

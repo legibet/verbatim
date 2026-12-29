@@ -109,7 +109,9 @@ func (t *usageTee) decode(open func(io.Reader) (io.ReadCloser, error)) {
 		return
 	}
 	defer r.Close()
-	buf := make([]byte, 32<<10)
+	bufp := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bufp)
+	buf := *bufp
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {

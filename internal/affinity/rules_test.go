@@ -21,14 +21,14 @@ type fakeProto struct {
 
 func (f fakeProto) ID() protocol.ID { return f.id }
 
-// PrefixForHash follows the real protocols' layout: the protocol id, the
-// "system" field, and the "user" field as raw bytes, NUL-separated.
-func (f fakeProto) PrefixForHash(body []byte) ([]byte, bool) {
+// PrefixHash follows the real protocols' layout: SHA-256 of the protocol id,
+// the "system" field, and the "user" field as raw bytes, NUL-separated.
+func (f fakeProto) PrefixHash(body []byte) ([sha256.Size]byte, bool) {
 	u := gjson.GetBytes(body, "user")
 	if !u.Exists() {
-		return nil, false
+		return [sha256.Size]byte{}, false
 	}
-	return []byte(string(f.id) + "\x00" + gjson.GetBytes(body, "system").Raw + "\x00" + u.Raw), true
+	return sha256.Sum256([]byte(string(f.id) + "\x00" + gjson.GetBytes(body, "system").Raw + "\x00" + u.Raw)), true
 }
 
 func sha(s string) string {

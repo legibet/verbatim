@@ -412,8 +412,8 @@ func TestStreamBounds(t *testing.T) {
 			t.Errorf("chunk %d: response id = %q, want the last event before [DONE]", n, got)
 		}
 		sp := p.(*streamParser)
-		if cap(sp.sse.line) > 2*maxEventBytes || cap(sp.sse.data) > 2*maxEventBytes || cap(sp.elider.content) > 2*maxStringBytes {
-			t.Errorf("chunk %d: parser kept %d/%d/%d bytes", n, cap(sp.sse.line), cap(sp.sse.data), cap(sp.elider.content))
+		if cap(sp.sse.line) > 2*maxEventBytes || cap(sp.sse.event) > 2*maxEventBytes || cap(sp.sse.data) > 2*maxEventBytes || cap(sp.elider.content) > 2*maxStringBytes {
+			t.Errorf("chunk %d: parser kept %d/%d/%d/%d bytes", n, cap(sp.sse.line), cap(sp.sse.event), cap(sp.sse.data), cap(sp.elider.content))
 		}
 	}
 }
@@ -421,8 +421,8 @@ func TestStreamBounds(t *testing.T) {
 func TestSSEMultilineData(t *testing.T) {
 	var got []string
 	var s sseSplitter
-	s.write([]byte("event: a\r\ndata: {\"x\":\r\ndata:1}\r\nid: 3\r\nretry: 10\r\n: comment\r\n\r\ndata\n\nevent: only\n\n"), func(event string, data []byte) {
-		got = append(got, event+"|"+string(data))
+	s.write([]byte("event: a\r\ndata: {\"x\":\r\ndata:1}\r\nid: 3\r\nretry: 10\r\n: comment\r\n\r\ndata\n\nevent: only\n\n"), func(event, data []byte) {
+		got = append(got, string(event)+"|"+string(data))
 	})
 	want := []string{"a|{\"x\":\n1}", "|"}
 	if fmt.Sprint(got) != fmt.Sprint(want) {
@@ -640,4 +640,124 @@ func TestUsageNonNumbers(t *testing.T) {
 	if !ok || show(u) != "in=- cr=4 cw=- cw1h=- out=- rs=-" {
 		t.Errorf("usage = %s (ok %v)", show(u), ok)
 	}
+}
+
+func TestStreamPrefilterEdgeCases(t *testing.T) {
+	t.Run("chat changing id across chunks and usage after null", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`data: {"id":"id-1","choices":[{"delta":{"content":"a"}}],"usage":null}`,
+			`data: {"id":"id-1","choices":[{"delta":{"content":"b"}}],"usage": null}`,
+			`data: {"id":"id-2","choices":[{"delta":{"tool_calls":[{"id":"call_1"}]}}],"usage":null}`,
+			`data: {"id":"id-3","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":4}}`,
+			`data: {"id":"id-4","choices":[{"delta":{}}],"usage":null}`,
+			`data: [DONE]`,
+			"",
+		}, "\n\n")
+		p := Lookup(Chat).NewUsageParser(Create, true)
+		feed(p, stream, 0)
+		u, ok := p.Usage()
+		if !ok || show(u) != "in=10 cr=- cw=- cw1h=- out=4 rs=-" {
+			t.Fatalf("usage = %s (ok %v), want in=10 out=4", show(u), ok)
+		}
+		if got := p.ResponseID(); got != "id-4" {
+			t.Fatalf("response id = %q, want id-4", got)
+		}
+	})
+
+	t.Run("anthropic delta mentioning error text and typeless event line", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`event: message_start` + "\n" + `data: {"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":15,"output_tokens":1}}}`,
+			`event: content_block_delta` + "\n" + `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"saw \"error\" in log"}}`,
+			`data: {"type":"message_delta","usage":{"output_tokens":9}}`,
+			"",
+		}, "\n\n")
+		p := Lookup(Anthropic).NewUsageParser(Create, true)
+		feed(p, stream, 0)
+		u, ok := p.Usage()
+		if !ok || show(u) != "in=15 cr=- cw=- cw1h=- out=9 rs=-" {
+			t.Fatalf("usage = %s (ok %v), want in=15 out=9", show(u), ok)
+		}
+		if p.ResponseID() != "msg_1" || p.ErrorEvent() {
+			t.Fatalf("id=%q errorEvent=%v, want msg_1 false", p.ResponseID(), p.ErrorEvent())
+		}
+	})
+
+	t.Run("responses terminal event without SSE event line", func(t *testing.T) {
+		stream := strings.Join([]string{
+			`data: {"type":"response.created","response":{"id":"resp_9"}}`,
+			`data: {"type":"response.output_text.delta","delta":"hello"}`,
+			`data: {"type":"response.completed","response":{"id":"resp_9","usage":{"input_tokens":20,"output_tokens":5}}}`,
+			"",
+		}, "\n\n")
+		p := Lookup(Responses).NewUsageParser(Create, true)
+		feed(p, stream, 0)
+		u, ok := p.Usage()
+		if !ok || show(u) != "in=20 cr=- cw=- cw1h=- out=5 rs=-" {
+			t.Fatalf("usage = %s (ok %v), want in=20 out=5", show(u), ok)
+		}
+		if p.ResponseID() != "resp_9" || p.ErrorEvent() {
+			t.Fatalf("id=%q errorEvent=%v, want resp_9 false", p.ResponseID(), p.ErrorEvent())
+		}
+	})
+}
+
+func BenchmarkStreamParser1000Events(b *testing.B) {
+	b.Run("anthropic", func(b *testing.B) {
+		var sb strings.Builder
+		sb.WriteString("event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_bench\",\"usage\":{\"input_tokens\":100,\"output_tokens\":1}}}\n\n")
+		for range 1000 {
+			sb.WriteString("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello world \"}}\n\n")
+		}
+		sb.WriteString("event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1000}}\n\n")
+		payload := []byte(sb.String())
+		proto := Lookup(Anthropic)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			p := proto.NewUsageParser(Create, true)
+			p.Write(payload)
+			if _, ok := p.Usage(); !ok {
+				b.Fatal("expected usage")
+			}
+		}
+	})
+
+	b.Run("responses", func(b *testing.B) {
+		var sb strings.Builder
+		sb.WriteString("event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_bench\"}}\n\n")
+		for range 1000 {
+			sb.WriteString("event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hello world \"}\n\n")
+		}
+		sb.WriteString("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_bench\",\"usage\":{\"input_tokens\":100,\"output_tokens\":1000}}}\n\n")
+		payload := []byte(sb.String())
+		proto := Lookup(Responses)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			p := proto.NewUsageParser(Create, true)
+			p.Write(payload)
+			if _, ok := p.Usage(); !ok {
+				b.Fatal("expected usage")
+			}
+		}
+	})
+
+	b.Run("chat", func(b *testing.B) {
+		var sb strings.Builder
+		for range 1000 {
+			sb.WriteString("data: {\"id\":\"chatcmpl-bench\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello \"}}],\"usage\":null}\n\n")
+		}
+		sb.WriteString("data: {\"id\":\"chatcmpl-bench\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":1000}}\n\ndata: [DONE]\n\n")
+		payload := []byte(sb.String())
+		proto := Lookup(Chat)
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			p := proto.NewUsageParser(Create, true)
+			p.Write(payload)
+			if _, ok := p.Usage(); !ok {
+				b.Fatal("expected usage")
+			}
+		}
+	})
 }

@@ -3,6 +3,7 @@ package protocol
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"mime"
 	"net/http"
@@ -42,6 +43,18 @@ func (imagesProtocol) Suffix(op Operation, _, _ string) string {
 
 func (imagesProtocol) ModelsPath(after string) string { return openAIModelsPath(after) }
 
+func (imagesProtocol) Inspect(path string, body []byte, contentType string) RequestMeta {
+	if _, ok := multipartBoundary(contentType); !ok {
+		return bodyModel{}.Inspect(path, body, contentType)
+	}
+	model, err := imagesProtocol{}.Model(path, body, contentType)
+	return RequestMeta{
+		Model:    model,
+		ModelErr: err,
+		Stream:   imagesProtocol{}.Stream(path, body, contentType),
+	}
+}
+
 func (imagesProtocol) Model(path string, body []byte, contentType string) (string, error) {
 	boundary, ok := multipartBoundary(contentType)
 	if !ok {
@@ -80,21 +93,27 @@ func (imagesProtocol) Stream(path string, body []byte, contentType string) bool 
 
 func (imagesProtocol) DefaultHeaders(http.Header) {}
 
-// PrefixForHash reports nothing: an image request belongs to no
+// PrefixHash reports nothing: an image request belongs to no
 // conversation, so without an affinity rule it gets no pin.
-func (imagesProtocol) PrefixForHash([]byte) ([]byte, bool) { return nil, false }
+func (imagesProtocol) PrefixHash([]byte) ([sha256.Size]byte, bool) { return [sha256.Size]byte{}, false }
 
 func (imagesProtocol) ContinuationRef([]byte) (string, bool) { return "", false }
 
 // NewUsageParser reads the top-level "usage" of a response body, or of the
 // image_generation.completed / image_edit.completed events of a stream.
 func (imagesProtocol) NewUsageParser(op Operation, stream bool) UsageParser {
-	return newUsageParser(stream, func(st *usageState, _ string, obj gjson.Result) {
+	return newUsageParser(stream, func(st *usageState, _ []byte, obj gjson.Result) {
 		st.set(obj.Get("usage"), func(u gjson.Result) Usage { return imagesUsage(u, op) })
 		if obj.Get("type").Str == "error" || obj.Get("error").IsObject() {
 			st.errorEvent = true
 		}
-	})
+	}, prefilterImages)
+}
+
+func prefilterImages(_ *usageState, event, data []byte) bool {
+	return string(event) == "error" ||
+		bytes.Contains(data, []byte(`"usage"`)) ||
+		bytes.Contains(data, []byte(`"error"`))
 }
 
 // imagesUsage normalizes an Images API usage object, which reports no cache

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -189,30 +190,31 @@ func (x *exchange) run() {
 		x.cancelled(fmt.Sprintf("read request body: %v", err))
 		return
 	}
-	x.row.Stream = x.proto.Stream(x.r.URL.Path, body, x.r.Header.Get("Content-Type"))
-	if order := x.targets(body, false, ""); len(order) > 0 {
+	meta := x.proto.Inspect(x.r.URL.Path, body, x.r.Header.Get("Content-Type"))
+	x.row.Stream = meta.Stream
+	if order := x.targets(body, meta, false, ""); len(order) > 0 {
 		x.attemptAll(body, order)
 	}
 }
 
-func (x *exchange) targets(body []byte, websocket bool, connected string) []route.Candidate {
-	routeName, cands := x.matchCandidates(body, websocket)
+func (x *exchange) targets(body []byte, meta protocol.RequestMeta, websocket bool, connected string) []route.Candidate {
+	routeName, cands := x.matchCandidates(meta, websocket)
 	if len(cands) == 0 {
 		return nil
 	}
-	order := x.order(body, routeName, cands, websocket, connected)
+	order := x.order(body, meta, routeName, cands, websocket, connected)
 	for _, c := range order {
 		x.routing.Order = append(x.routing.Order, *target(c.TargetID))
 	}
 	return order
 }
 
-func (x *exchange) matchCandidates(body []byte, websocket bool) (string, []route.Candidate) {
-	model, err := x.proto.Model(x.r.URL.Path, body, x.r.Header.Get("Content-Type"))
-	if err != nil {
-		x.fail(http.StatusBadRequest, "no_model", err.Error())
+func (x *exchange) matchCandidates(meta protocol.RequestMeta, websocket bool) (string, []route.Candidate) {
+	if meta.ModelErr != nil {
+		x.fail(http.StatusBadRequest, "no_model", meta.ModelErr.Error())
 		return "", nil
 	}
+	model := meta.Model
 	x.row.ClientModel = model
 	var routeName string
 	var cands []route.Candidate
@@ -236,7 +238,7 @@ func (x *exchange) matchCandidates(body []byte, websocket bool) (string, []route
 }
 
 // order resolves ownership and affinity before dispatch.
-func (x *exchange) order(body []byte, routeName string, cands []route.Candidate, websocket bool, connected string) []route.Candidate {
+func (x *exchange) order(body []byte, meta protocol.RequestMeta, routeName string, cands []route.Candidate, websocket bool, connected string) []route.Candidate {
 	model := x.row.ClientModel
 	key, source, hasKey := x.rt.rules.Key(x.proto, model, x.r.Header, body)
 	if hasKey {
@@ -244,8 +246,8 @@ func (x *exchange) order(body []byte, routeName string, cands []route.Candidate,
 		x.row.AffinityKey = &key
 		x.routing.Pin.Source = source
 	}
-	if id, ok := x.proto.ContinuationRef(body); ok {
-		owner, found := x.ownerCandidate(id, cands, websocket)
+	if meta.ContinuationRef != "" {
+		owner, found := x.ownerCandidate(meta.ContinuationRef, cands, websocket)
 		if !found {
 			return nil
 		}
@@ -506,14 +508,13 @@ func (x *exchange) build(body []byte, c route.Candidate) (*http.Request, error) 
 }
 
 func (x *exchange) editBody(body []byte, c route.TargetID) ([]byte, error) {
-	p := x.rt.cfg.Providers[c.Provider]
 	var err error
 	if c.Model != x.row.ClientModel {
 		if body, err = x.proto.SetModel(body, x.r.Header.Get("Content-Type"), c.Model); err != nil {
 			return nil, err
 		}
 	}
-	return applyOverrides(body, p.Overrides)
+	return applyOverrides(body, x.rt.overrides[c.Provider])
 }
 
 func (x *exchange) upstreamRequest(body []byte, c route.TargetID) (*http.Request, error) {
@@ -554,16 +555,15 @@ func forwardedQuery(raw string) string {
 // applyOverrides runs a provider's static edits in order
 // (docs/forwarding.md). sjson returns a new slice, so the caller's body is
 // never modified.
-func applyOverrides(body []byte, ops []config.Override) ([]byte, error) {
+func applyOverrides(body []byte, ops []compiledOverride) ([]byte, error) {
 	for i, o := range ops {
 		var err error
-		if o.Set != nil {
-			var v []byte
-			if v, err = json.Marshal(o.Set.Value); err == nil {
-				body, err = sjson.SetRawBytes(body, o.Set.Path, v)
+		if o.isSet {
+			if err = o.err; err == nil {
+				body, err = sjson.SetRawBytes(body, o.path, o.raw)
 			}
 		} else {
-			body, err = sjson.DeleteBytes(body, o.Delete)
+			body, err = sjson.DeleteBytes(body, o.path)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("overrides[%d]: %w", i, err)
@@ -662,6 +662,14 @@ func (x *exchange) returnLast(last *failedResponse) {
 	}
 }
 
+// copyBufPool pools 32 KiB buffers used to copy committed response bodies.
+var copyBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, 32<<10)
+		return &b
+	},
+}
+
 // commit forwards the committed response: status and headers, then the body
 // with a flush after every write, observed by the usage tee
 // (docs/forwarding.md, docs/usage-and-pricing.md).
@@ -696,7 +704,9 @@ func (x *exchange) commit(resp *http.Response, c route.Candidate) {
 	rc := http.NewResponseController(x.w)
 	body := &idleBody{rc: resp.Body, d: x.rt.cfg.Server.IdleTimeout.Std()}
 	defer body.stop()
-	buf := make([]byte, 32<<10)
+	bufp := copyBufPool.Get().(*[]byte)
+	defer copyBufPool.Put(bufp)
+	buf := *bufp
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {

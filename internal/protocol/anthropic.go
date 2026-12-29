@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -52,8 +54,27 @@ func (anthropicProtocol) DefaultHeaders(h http.Header) {
 	}
 }
 
-func (anthropicProtocol) PrefixForHash(body []byte) ([]byte, bool) {
-	return hashPrefix(Anthropic, gjson.GetBytes(body, "system"), firstWithRole(gjson.GetBytes(body, "messages"), "user"))
+func (anthropicProtocol) PrefixHash(body []byte) ([sha256.Size]byte, bool) {
+	root, ok := parseObjectUnsafe(body)
+	if !ok {
+		return [sha256.Size]byte{}, false
+	}
+	var sys, msgs gjson.Result
+	var seenSys, seenMsgs bool
+	root.ForEach(func(k, v gjson.Result) bool {
+		switch k.Str {
+		case "system":
+			if !seenSys {
+				sys, seenSys = v, true
+			}
+		case "messages":
+			if !seenMsgs {
+				msgs, seenMsgs = v, true
+			}
+		}
+		return !(seenSys && seenMsgs)
+	})
+	return hashPrefix(Anthropic, sys, firstWithRole(msgs, "user"))
 }
 
 func (anthropicProtocol) ContinuationRef([]byte) (string, bool) { return "", false }
@@ -61,9 +82,21 @@ func (anthropicProtocol) ContinuationRef([]byte) (string, bool) { return "", fal
 // NewUsageParser ignores stream for count_tokens, which never streams.
 func (anthropicProtocol) NewUsageParser(op Operation, stream bool) UsageParser {
 	if op == CountTokens {
-		return newUsageParser(false, observeAnthropicCount)
+		return newUsageParser(false, observeAnthropicCount, nil)
 	}
-	return newUsageParser(stream, observeAnthropic)
+	return newUsageParser(stream, observeAnthropic, prefilterAnthropic)
+}
+
+func prefilterAnthropic(_ *usageState, event, data []byte) bool {
+	switch string(event) {
+	case "message_start", "message_delta", "message", "error":
+		return true
+	}
+	return bytes.Contains(data, []byte("message_start")) ||
+		bytes.Contains(data, []byte("message_delta")) ||
+		bytes.Contains(data, []byte(`"message"`)) ||
+		bytes.Contains(data, []byte(`"error"`)) ||
+		bytes.Contains(data, []byte(`"usage"`))
 }
 
 // observeAnthropic reads a message object or a stream event. A stream's usage
@@ -74,10 +107,10 @@ func (anthropicProtocol) NewUsageParser(op Operation, stream bool) UsageParser {
 // is merged the same way, one top-level field at a time, so a nested object
 // such as cache_creation is replaced whole: the result has the shape of a
 // non-streamed message's usage.
-func observeAnthropic(st *usageState, event string, obj gjson.Result) {
+func observeAnthropic(st *usageState, event []byte, obj gjson.Result) {
 	typ := obj.Get("type").Str
 	if typ == "" {
-		typ = event
+		typ = string(event)
 	}
 	switch typ {
 	case "message_start":
@@ -125,7 +158,7 @@ func mergeAnthropicUsage(st *usageState, u gjson.Result) {
 }
 
 // observeAnthropicCount reads a count_tokens response: {"input_tokens": n}.
-func observeAnthropicCount(st *usageState, _ string, obj gjson.Result) {
+func observeAnthropicCount(st *usageState, _ []byte, obj gjson.Result) {
 	if obj.Get("input_tokens").Type != gjson.Number {
 		return
 	}

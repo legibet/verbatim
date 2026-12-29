@@ -61,11 +61,11 @@ func (r *Rules) Key(p protocol.Protocol, clientModel string, h http.Header, body
 	if r.fallback != "prefix_hash" {
 		return "", "", false
 	}
-	prefix, ok := p.PrefixForHash(body)
+	sum, ok := p.PrefixHash(body)
 	if !ok {
 		return "", "", false
 	}
-	return hash(prefix), "prefix_hash", true
+	return hex.EncodeToString(sum[:]), "prefix_hash", true
 }
 
 // bodyValue returns the string or number at path as sent: a string's

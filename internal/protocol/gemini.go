@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -78,6 +80,17 @@ func (geminiProtocol) ModelsPath(after string) string {
 	return "/v1beta/models?" + q.Encode()
 }
 
+func (geminiProtocol) Inspect(path string, _ []byte, _ string) RequestMeta {
+	model, method, ok := geminiPath(path)
+	if !ok {
+		return RequestMeta{ModelErr: errors.New("request path names no model")}
+	}
+	return RequestMeta{
+		Model:  model,
+		Stream: method == "streamGenerateContent",
+	}
+}
+
 func (geminiProtocol) Model(path string, _ []byte, _ string) (string, error) {
 	model, _, ok := geminiPath(path)
 	if !ok {
@@ -114,16 +127,52 @@ func (geminiProtocol) Stream(path string, _ []byte, _ string) bool {
 
 func (geminiProtocol) DefaultHeaders(http.Header) {}
 
-// PrefixForHash reads the request inside generateContentRequest when a
+// PrefixHash reads the request inside generateContentRequest when a
 // countTokens body wraps it, so that the count hashes like the request it
 // counts. A content without a role is a user's.
-func (geminiProtocol) PrefixForHash(body []byte) ([]byte, bool) {
-	req := gjson.ParseBytes(body)
-	if wrapped := req.Get("generateContentRequest"); wrapped.IsObject() {
-		req = wrapped
+func (geminiProtocol) PrefixHash(body []byte) ([sha256.Size]byte, bool) {
+	root, ok := parseObjectUnsafe(body)
+	if !ok {
+		return [sha256.Size]byte{}, false
+	}
+	var wrapped, sys, contents gjson.Result
+	var seenWrapped, seenSys, seenContents bool
+	root.ForEach(func(k, v gjson.Result) bool {
+		switch k.Str {
+		case "generateContentRequest":
+			if !seenWrapped {
+				wrapped, seenWrapped = v, true
+			}
+		case "systemInstruction":
+			if !seenSys {
+				sys, seenSys = v, true
+			}
+		case "contents":
+			if !seenContents {
+				contents, seenContents = v, true
+			}
+		}
+		return !(seenWrapped && seenSys && seenContents)
+	})
+	if wrapped.IsObject() {
+		sys, contents = gjson.Result{}, gjson.Result{}
+		seenSys, seenContents = false, false
+		wrapped.ForEach(func(k, v gjson.Result) bool {
+			switch k.Str {
+			case "systemInstruction":
+				if !seenSys {
+					sys, seenSys = v, true
+				}
+			case "contents":
+				if !seenContents {
+					contents, seenContents = v, true
+				}
+			}
+			return !(seenSys && seenContents)
+		})
 	}
 	var user gjson.Result
-	if contents := req.Get("contents"); contents.IsArray() {
+	if contents.IsArray() {
 		contents.ForEach(func(_, c gjson.Result) bool {
 			if role := c.Get("role"); !role.Exists() || role.Str == "user" {
 				user = c
@@ -132,7 +181,7 @@ func (geminiProtocol) PrefixForHash(body []byte) ([]byte, bool) {
 			return true
 		})
 	}
-	return hashPrefix(Gemini, req.Get("systemInstruction"), user)
+	return hashPrefix(Gemini, sys, user)
 }
 
 func (geminiProtocol) ContinuationRef([]byte) (string, bool) { return "", false }
@@ -140,16 +189,22 @@ func (geminiProtocol) ContinuationRef([]byte) (string, bool) { return "", false 
 // NewUsageParser ignores stream for countTokens, which never streams.
 func (geminiProtocol) NewUsageParser(op Operation, stream bool) UsageParser {
 	if op == CountTokens {
-		return newUsageParser(false, observeGeminiCount)
+		return newUsageParser(false, observeGeminiCount, nil)
 	}
-	return newUsageParser(stream, observeGemini)
+	return newUsageParser(stream, observeGemini, prefilterGemini)
+}
+
+func prefilterGemini(_ *usageState, _, data []byte) bool {
+	return bytes.Contains(data, []byte(`"usageMetadata"`)) ||
+		bytes.Contains(data, []byte(`"responseId"`)) ||
+		bytes.Contains(data, []byte(`"error"`))
 }
 
 // observeGemini reads a GenerateContentResponse: a whole body, a stream
 // event, or each element of the JSON array that a stream requested without
 // alt=sse arrives as. Every chunk of a stream reports the usage so far, so
 // the last one wins.
-func observeGemini(st *usageState, event string, obj gjson.Result) {
+func observeGemini(st *usageState, event []byte, obj gjson.Result) {
 	if obj.IsArray() {
 		obj.ForEach(func(_, chunk gjson.Result) bool {
 			observeGemini(st, event, chunk)
@@ -185,7 +240,7 @@ func geminiUsage(u gjson.Result) Usage {
 }
 
 // observeGeminiCount reads a countTokens response: {"totalTokens": n}.
-func observeGeminiCount(st *usageState, _ string, obj gjson.Result) {
+func observeGeminiCount(st *usageState, _ []byte, obj gjson.Result) {
 	if obj.Get("totalTokens").Type != gjson.Number {
 		return
 	}

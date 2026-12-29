@@ -51,15 +51,25 @@ type Handler struct {
 	closeSockets  context.CancelCauseFunc
 }
 
+// compiledOverride is a config.Override with Set.Value marshaled once at
+// SetConfig time instead of on every request attempt.
+type compiledOverride struct {
+	isSet bool
+	path  string
+	raw   []byte
+	err   error
+}
+
 // runtime is everything the handler builds from one configuration. A reload
 // replaces it whole; a request keeps the one it started with, so its attempts
 // and limits all come from one configuration.
 type runtime struct {
-	cfg      *config.Config
-	routes   *route.Table
-	rules    *affinity.Rules
-	breakers *route.Breakers
-	models   *models.Cache
+	cfg       *config.Config
+	routes    *route.Table
+	rules     *affinity.Rules
+	breakers  *route.Breakers
+	models    *models.Cache
+	overrides map[string][]compiledOverride
 	// transports holds each endpoint's transport, by config.EndpointName;
 	// endpoints with the same header_timeout share one, and with it their
 	// idle connections.
@@ -117,8 +127,21 @@ func (h *Handler) SetConfig(cfg *config.Config, mc *models.Cache) {
 	// a Client, so redirects are forwarded, not followed.
 	byTimeout := map[time.Duration]*http.Transport{}
 	transports := map[string]*http.Transport{}
+	overrides := make(map[string][]compiledOverride, len(cfg.Providers))
 	var socketClient *http.Client
 	for name, p := range cfg.Providers {
+		if len(p.Overrides) > 0 {
+			ops := make([]compiledOverride, len(p.Overrides))
+			for i, o := range p.Overrides {
+				if o.Set != nil {
+					raw, err := json.Marshal(o.Set.Value)
+					ops[i] = compiledOverride{isSet: true, path: o.Set.Path, raw: raw, err: err}
+				} else {
+					ops[i] = compiledOverride{path: o.Delete}
+				}
+			}
+			overrides[name] = ops
+		}
 		for proto, e := range p.Endpoints {
 			d := e.HeaderTimeout.Std()
 			if byTimeout[d] == nil {
@@ -141,6 +164,7 @@ func (h *Handler) SetConfig(cfg *config.Config, mc *models.Cache) {
 		rules:        affinity.NewRules(cfg.Affinity),
 		breakers:     route.NewBreakers(cfg.Breaker.FailureThreshold, cfg.Breaker.Cooldown.Std()),
 		models:       mc,
+		overrides:    overrides,
 		transports:   transports,
 		socketClient: socketClient,
 		retired:      retired,
