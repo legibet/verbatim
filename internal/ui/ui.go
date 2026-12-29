@@ -227,19 +227,10 @@ func (s *server) requests(w http.ResponseWriter, r *http.Request) {
 	}
 	// A full page may have older rows behind it. A live tail (after=) reads
 	// forward and has no older page.
-	if f.AfterID == 0 && len(rows) > 0 && len(rows) == effectiveLimit(f.Limit) {
+	if f.AfterID == 0 && len(rows) > 0 && len(rows) == f.EffectiveLimit() {
 		page.NextBefore = &rows[len(rows)-1].ID
 	}
 	writeJSON(w, http.StatusOK, page)
-}
-
-// effectiveLimit mirrors store.Requests' default and cap, so a full page can
-// be recognized.
-func effectiveLimit(limit int) int {
-	if limit <= 0 {
-		return 100
-	}
-	return min(limit, 1000)
 }
 
 func (s *server) request(w http.ResponseWriter, r *http.Request) {

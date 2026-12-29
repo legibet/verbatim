@@ -110,6 +110,15 @@ type RequestFilter struct {
 	Limit         int    // default 100, capped at 1000
 }
 
+// EffectiveLimit returns the row limit applied by Requests: non-positive
+// values default to 100, and values above 1000 are capped at 1000.
+func (f RequestFilter) EffectiveLimit() int {
+	if f.Limit <= 0 {
+		return 100
+	}
+	return min(f.Limit, 1000)
+}
+
 // Requests returns matching rows newest first, or oldest first when AfterID
 // is set so that a live tail can append them in order.
 func (s *Store) Requests(f RequestFilter) ([]Request, error) {
@@ -150,13 +159,7 @@ func (s *Store) Requests(f RequestFilter) ([]Request, error) {
 		w.add(`id > ?`, f.AfterID)
 		order = ` ORDER BY id ASC`
 	}
-	limit := f.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	limit = min(limit, 1000)
-
-	rows, err := s.r.Query(`SELECT `+requestColumns+` FROM requests`+w.String()+order+` LIMIT ?`, append(w.args, limit)...)
+	rows, err := s.r.Query(`SELECT `+requestColumns+` FROM requests`+w.String()+order+` LIMIT ?`, append(w.args, f.EffectiveLimit())...)
 	if err != nil {
 		return nil, fmt.Errorf("query requests: %w", err)
 	}
