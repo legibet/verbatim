@@ -216,6 +216,40 @@ func TestPrices(t *testing.T) {
 	}
 }
 
+func TestPriceAppliesTo(t *testing.T) {
+	f := func(v float64) *float64 { return new(v) }
+	textOnly := Price{Input: 5, Output: f(30)}
+	imageInOnly := Price{Input: 5, Output: f(10), ImageInput: f(8)}
+	imageOutOnly := Price{Input: 5, ImageOutput: f(30)}
+	imageBoth := Price{Input: 5, ImageInput: f(8), ImageOutput: f(30)}
+
+	tests := []struct {
+		name  string
+		price Price
+		proto protocol.ID
+		want  bool
+	}{
+		{"text-only chat", textOnly, protocol.Chat, true},
+		{"text-only responses", textOnly, protocol.Responses, true},
+		{"text-only anthropic", textOnly, protocol.Anthropic, true},
+		{"text-only gemini", textOnly, protocol.Gemini, true},
+		{"text-only images", textOnly, protocol.Images, false},
+		{"image-input-only chat", imageInOnly, protocol.Chat, true},
+		{"image-input-only images", imageInOnly, protocol.Images, true},
+		{"image-output-only chat", imageOutOnly, protocol.Chat, true},
+		{"image-output-only images", imageOutOnly, protocol.Images, true},
+		{"image-both chat", imageBoth, protocol.Chat, true},
+		{"image-both images", imageBoth, protocol.Images, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.price.AppliesTo(tt.proto); got != tt.want {
+				t.Errorf("AppliesTo(%s) = %v, want %v", tt.proto, got, tt.want)
+			}
+		})
+	}
+}
+
 func TestCostImages(t *testing.T) {
 	ov := filepath.Join(t.TempDir(), "overrides.json")
 	writeJSON(t, ov, m{"models": m{
