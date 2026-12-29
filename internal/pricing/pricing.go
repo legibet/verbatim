@@ -7,6 +7,7 @@ package pricing
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/url"
@@ -88,6 +89,33 @@ type costJSON struct {
 	} `json:"tiers"`
 }
 
+// redactURL strips userinfo, query parameters, and fragments from raw,
+// returning "***" if it cannot be parsed as a URL.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "***"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	return u.String()
+}
+
+// unwrapURLError removes *url.Error wrappers so transport and parse errors do
+// not echo raw URLs or query parameters.
+func unwrapURLError(err error) error {
+	for {
+		ue, ok := errors.AsType[*url.Error](err)
+		if !ok || ue.Err == nil {
+			return err
+		}
+		err = ue.Err
+	}
+}
+
 // cacheFiles maps each source URL to its cache file name, the last element of
 // the URL path (with ".json" added if missing). Sync, Load, and Watch must
 // agree on it, and two sources may not share a name.
@@ -96,17 +124,17 @@ func cacheFiles(sources []string) ([]string, error) {
 	for _, s := range sources {
 		u, err := url.Parse(s)
 		if err != nil {
-			return nil, fmt.Errorf("pricing.sources: %w", err)
+			return nil, fmt.Errorf("pricing.sources: %s: %w", redactURL(s), unwrapURLError(err))
 		}
 		name := path.Base(u.Path)
 		if name == "/" || name == "." {
-			return nil, fmt.Errorf("pricing.sources: %q has no file name in its path", s)
+			return nil, fmt.Errorf("pricing.sources: %q has no file name in its path", redactURL(s))
 		}
 		if !strings.HasSuffix(name, ".json") {
 			name += ".json"
 		}
 		if i := slices.Index(names, name); i >= 0 {
-			return nil, fmt.Errorf("pricing.sources: %q and %q share the cache file name %s", sources[i], s, name)
+			return nil, fmt.Errorf("pricing.sources: %q and %q share the cache file name %s", redactURL(sources[i]), redactURL(s), name)
 		}
 		names = append(names, name)
 	}
@@ -129,7 +157,7 @@ func Load(cacheDir string, sources []string, overridesPath string, aliases map[s
 		file := filepath.Join(cacheDir, name)
 		f, err := readFile(file)
 		if os.IsNotExist(err) {
-			warnings = append(warnings, fmt.Sprintf("pricing source %s is not synced yet (run verbatim pricing sync)", sources[i]))
+			warnings = append(warnings, fmt.Sprintf("pricing source %s is not synced yet (run verbatim pricing sync)", redactURL(sources[i])))
 			continue
 		}
 		if err != nil {

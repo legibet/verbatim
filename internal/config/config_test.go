@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -777,6 +778,9 @@ affinity:
   rules:
     - key: [{header: x-s}]
 pricing:
+  sources:
+    - "https://user:secret@prices.example/providers/anthropic.json?token=leak#section"
+    - "https://prices.example/providers/openai.json?"
   aliases: {a: b}
 `)
 	r := cfg.Redacted()
@@ -793,6 +797,13 @@ pricing:
 	if *p.Headers["x-token"] != "***" || p.Headers["x-drop"] != nil {
 		t.Errorf("headers = %v / %v", *p.Headers["x-token"], p.Headers["x-drop"])
 	}
+	wantSources := []string{
+		"https://prices.example/providers/anthropic.json",
+		"https://prices.example/providers/openai.json",
+	}
+	if !slices.Equal(r.Pricing.Sources, wantSources) {
+		t.Errorf("pricing.sources = %q, want %q", r.Pricing.Sources, wantSources)
+	}
 
 	// Mutating the copy must not reach the original.
 	p.Overrides[0].Set.Path = "changed"
@@ -800,14 +811,23 @@ pricing:
 	r.Routes[0].Targets[0].Provider = "changed"
 	*r.Routes[0].Discover = false
 	r.Affinity.Rules[0].Key[0].Header = "changed"
+	r.Pricing.Sources[0] = "changed"
 	r.Pricing.Aliases["a"] = "changed"
 
 	o := cfg.Providers["p"]
 	if cfg.Server.APIKey != "client-secret" || o.Key != "provider-secret" || *o.Headers["x-token"] != "header-secret" ||
 		o.Endpoints["chat"].BaseURL != "https://user:pass@x.example/v1" || o.Overrides[0].Set.Path != "a" ||
 		cfg.Routes[0].Targets[0].Provider != "p" || !*cfg.Routes[0].Discover ||
-		cfg.Affinity.Rules[0].Key[0].Header != "x-s" || cfg.Pricing.Aliases["a"] != "b" {
+		cfg.Affinity.Rules[0].Key[0].Header != "x-s" ||
+		cfg.Pricing.Sources[0] != "https://user:secret@prices.example/providers/anthropic.json?token=leak#section" ||
+		cfg.Pricing.Aliases["a"] != "b" {
 		t.Errorf("original mutated: %+v", cfg)
+	}
+
+	// Unparseable URLs are masked instead of echoed.
+	bad := &Config{Pricing: Pricing{Sources: []string{"https://user:secret@bad.example/p.json?token=leak\x7f"}}}
+	if got := bad.Redacted().Pricing.Sources; !slices.Equal(got, []string{"***"}) {
+		t.Errorf("malformed pricing.sources = %q, want [***]", got)
 	}
 }
 

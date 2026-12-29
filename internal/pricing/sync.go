@@ -42,31 +42,32 @@ func Sync(ctx context.Context, sources []string, cacheDir string) error {
 }
 
 func download(ctx context.Context, src string) ([]byte, error) {
+	redacted := redactURL(src)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, src, nil)
 	if err != nil {
-		return nil, fmt.Errorf("pricing source %s: %w", src, err)
+		return nil, fmt.Errorf("pricing source %s: %w", redacted, unwrapURLError(err))
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("pricing source %s: %w", src, err)
+		return nil, fmt.Errorf("pricing source %s: %w", redacted, unwrapURLError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("pricing source %s: HTTP %s", src, resp.Status)
+		return nil, fmt.Errorf("pricing source %s: HTTP %s", redacted, resp.Status)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSourceBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("pricing source %s: %w", src, err)
+		return nil, fmt.Errorf("pricing source %s: %w", redacted, err)
 	}
 	if len(body) > maxSourceBytes {
-		return nil, fmt.Errorf("pricing source %s: larger than %d bytes", src, maxSourceBytes)
+		return nil, fmt.Errorf("pricing source %s: larger than %d bytes", redacted, maxSourceBytes)
 	}
 	var f providerFile
 	if err := json.Unmarshal(body, &f); err != nil {
-		return nil, fmt.Errorf("pricing source %s: %w", src, err)
+		return nil, fmt.Errorf("pricing source %s: %w", redacted, err)
 	}
 	if f.Models == nil {
-		return nil, fmt.Errorf("pricing source %s: no \"models\" object", src)
+		return nil, fmt.Errorf("pricing source %s: no \"models\" object", redacted)
 	}
 	return body, nil
 }

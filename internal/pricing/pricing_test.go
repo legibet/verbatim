@@ -430,6 +430,122 @@ func TestSync(t *testing.T) {
 	}
 }
 
+func TestSyncAndLoadRedactURLs(t *testing.T) {
+	anthropic, err := os.ReadFile("testdata/anthropic.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotUser, gotPass, gotToken string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/providers/ok.json":
+			gotUser, gotPass, _ = r.BasicAuth()
+			gotToken = r.URL.Query().Get("token")
+			w.Write(anthropic)
+		case "/providers/err500.json":
+			http.Error(w, "boom", http.StatusInternalServerError)
+		case "/providers/badjson.json":
+			w.Write([]byte(`<html>`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	// Helper injects userinfo, query token, and fragment into a test server URL.
+	withSecrets := func(base, p string) string {
+		return strings.Replace(base, "http://", "http://user:secret@", 1) + p + "?token=leak#frag"
+	}
+	assertNoSecrets := func(t *testing.T, msg string) {
+		t.Helper()
+		for _, secret := range []string{"user", "secret", "token=leak", "leak", "#frag"} {
+			if strings.Contains(msg, secret) {
+				t.Errorf("message leaks %q: %s", secret, msg)
+			}
+		}
+	}
+
+	// Live sync still sends credentials and query parameters to the upstream server.
+	dir := filepath.Join(t.TempDir(), "cache")
+	if err := Sync(t.Context(), []string{withSecrets(srv.URL, "/providers/ok.json")}, dir); err != nil {
+		t.Fatalf("authenticated sync failed: %v", err)
+	}
+	if gotUser != "user" || gotPass != "secret" || gotToken != "leak" {
+		t.Fatalf("upstream received auth=(%q,%q) token=%q", gotUser, gotPass, gotToken)
+	}
+
+	// Closed server produces a transport error (*url.Error from http.DefaultClient.Do).
+	closedSrv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	closedURL := closedSrv.URL
+	closedSrv.Close()
+
+	cases := []struct {
+		name     string
+		sources  []string
+		wantPart string
+	}{
+		{
+			name:     "http 500",
+			sources:  []string{withSecrets(srv.URL, "/providers/err500.json")},
+			wantPart: srv.URL + "/providers/err500.json: HTTP 500",
+		},
+		{
+			name:     "invalid json",
+			sources:  []string{withSecrets(srv.URL, "/providers/badjson.json")},
+			wantPart: srv.URL + "/providers/badjson.json:",
+		},
+		{
+			name:     "transport error",
+			sources:  []string{withSecrets(closedURL, "/providers/down.json")},
+			wantPart: closedURL + "/providers/down.json:",
+		},
+		{
+			name:     "malformed url",
+			sources:  []string{"https://user:secret@prices.example/p.json?token=leak\x7f#frag"},
+			wantPart: "pricing.sources: ***:",
+		},
+		{
+			name:     "no filename in path",
+			sources:  []string{"https://user:secret@prices.example/?token=leak#frag"},
+			wantPart: `"https://prices.example/" has no file name in its path`,
+		},
+		{
+			name: "duplicate cache filename",
+			sources: []string{
+				"https://user:secret@a.example/p.json?token=leak#frag",
+				"https://user:secret@b.example/p.json?token=leak#frag",
+			},
+			wantPart: `"https://a.example/p.json" and "https://b.example/p.json" share the cache file name p.json`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Sync(t.Context(), tc.sources, t.TempDir())
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+			msg := err.Error()
+			assertNoSecrets(t, msg)
+			if !strings.Contains(msg, tc.wantPart) {
+				t.Errorf("err = %q, want substring %q", msg, tc.wantPart)
+			}
+		})
+	}
+
+	// Unsynced source warning in Load must also strip credentials, query, and fragment.
+	_, warnings, err := Load(t.TempDir(), []string{"https://user:secret@prices.example/missing.json?token=leak#frag"}, "", nil)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if len(warnings) != 1 {
+		t.Fatalf("warnings = %q, want 1", warnings)
+	}
+	assertNoSecrets(t, warnings[0])
+	if !strings.Contains(warnings[0], "https://prices.example/missing.json is not synced yet") {
+		t.Errorf("warning = %q", warnings[0])
+	}
+}
+
 func TestWatch(t *testing.T) {
 	dir := t.TempDir()
 	sources := []string{"https://x.example/a.json"}

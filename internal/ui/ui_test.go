@@ -46,6 +46,9 @@ routes:
       - provider: alpha
       - provider: beta
       - provider: gamma
+pricing:
+  sources:
+    - "https://priceuser:pricesecret@prices.example/providers/anthropic.json?token=priceleak#frag"
 `
 
 func loadConfig(t *testing.T) *config.Config {
@@ -420,7 +423,7 @@ func TestConfigRedacted(t *testing.T) {
 	h := newServer(t, "secret-key", proxy.Stats{})
 	rec := get(t, h, "/ui/api/config", "secret-key")
 	body := rec.Body.String()
-	for _, secret := range []string{"secret-key", "alpha-key", "beta-key", "hidden-value", "user:pass"} {
+	for _, secret := range []string{"secret-key", "alpha-key", "beta-key", "hidden-value", "user:pass", "priceuser", "pricesecret", "token=priceleak", "#frag"} {
 		if strings.Contains(body, secret) {
 			t.Errorf("config leaks %q: %s", secret, body)
 		}
@@ -437,6 +440,10 @@ func TestConfigRedacted(t *testing.T) {
 	}
 	if _, ok := headers["x-drop"]; !ok {
 		t.Errorf("a removing header must stay visible as null: %v", headers)
+	}
+	sources := v["pricing"].(map[string]any)["sources"].([]any)
+	if len(sources) != 1 || sources[0] != "https://prices.example/providers/anthropic.json" {
+		t.Errorf("pricing.sources = %v", sources)
 	}
 	if v["log"].(map[string]any)["retention"] != "90d" {
 		t.Errorf("log %v", v["log"])
@@ -498,9 +505,16 @@ func TestPricingSync(t *testing.T) {
 		t.Error("installed table lacks m1")
 	}
 
-	h, installed = newSync(src.URL+"/ok.json", src.URL+"/missing.json")
-	if rec := post(h); rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), "missing.json") || *installed != nil {
+	secretMissing := strings.Replace(src.URL, "http://", "http://user:secret@", 1) + "/missing.json?token=leak#frag"
+	h, installed = newSync(src.URL+"/ok.json", secretMissing)
+	rec := post(h)
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), src.URL+"/missing.json") || *installed != nil {
 		t.Errorf("failed source: status %d body %s", rec.Code, rec.Body)
+	}
+	for _, secret := range []string{"user", "secret", "token=leak", "#frag"} {
+		if strings.Contains(rec.Body.String(), secret) {
+			t.Errorf("sync error leaks %q: %s", secret, rec.Body)
+		}
 	}
 	h, _ = newSync()
 	if rec := post(h); rec.Code != http.StatusBadRequest {

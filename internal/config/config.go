@@ -782,10 +782,25 @@ func (c *checker) rest(cfg *Config) {
 	}
 }
 
+// redactURL strips userinfo, query parameters, and fragments from raw,
+// returning "***" if it cannot be parsed as a URL.
+func redactURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "***"
+	}
+	u.User = nil
+	u.RawQuery = ""
+	u.ForceQuery = false
+	u.Fragment = ""
+	u.RawFragment = ""
+	return u.String()
+}
+
 // Redacted returns a deep copy for display with secrets replaced by "***":
 // server.api_key, every provider key, every non-nil headers value, and any
-// userinfo or query in each endpoint's base_url. Override set values are
-// shared with c; they are read-only after Load.
+// userinfo, query, or fragment in each endpoint's base_url and pricing.sources.
+// Override set values are shared with c; they are read-only after Load.
 func (c *Config) Redacted() *Config {
 	const mask = "***"
 	r := *c
@@ -800,12 +815,7 @@ func (c *Config) Redacted() *Config {
 		}
 		eps := make(map[string]Endpoint, len(p.Endpoints))
 		for proto, e := range p.Endpoints {
-			if u, err := url.Parse(e.BaseURL); err == nil {
-				u.User, u.RawQuery, u.ForceQuery = nil, "", false
-				e.BaseURL = u.String()
-			} else {
-				e.BaseURL = mask
-			}
+			e.BaseURL = redactURL(e.BaseURL)
 			eps[proto] = e
 		}
 		p.Endpoints = eps
@@ -840,6 +850,9 @@ func (c *Config) Redacted() *Config {
 		r.Affinity.Rules[i].Key = slices.Clone(rule.Key)
 	}
 	r.Pricing.Sources = slices.Clone(c.Pricing.Sources)
+	for i, src := range r.Pricing.Sources {
+		r.Pricing.Sources[i] = redactURL(src)
+	}
 	r.Pricing.Aliases = maps.Clone(c.Pricing.Aliases)
 	return &r
 }
