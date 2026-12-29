@@ -30,10 +30,6 @@ type Price struct {
 	// CacheWrite1hMultiple is the provider's billing.cacheWrite1h: 1-hour cache
 	// writes cost Input times this. nil: priced like other cache writes.
 	CacheWrite1hMultiple *float64
-	// CacheWrite12hMultiple is the provider's billing.cacheWrite12h: 12-hour
-	// cache writes cost Input times this. Recorded as metadata; unsplit
-	// cache_write_tokens are not estimated into 12-hour writes.
-	CacheWrite12hMultiple *float64
 	// ImageInput and ImageOutput price the image tokens of an image model,
 	// which are part of its input and output tokens. Only the overrides file
 	// sets them: the provider files have no image prices.
@@ -64,8 +60,7 @@ type Table struct {
 type providerFile struct {
 	ID      string `json:"id"`
 	Billing *struct {
-		CacheWrite1h  *float64 `json:"cacheWrite1h"`
-		CacheWrite12h *float64 `json:"cacheWrite12h"`
+		CacheWrite1h *float64 `json:"cacheWrite1h"`
 	} `json:"billing"`
 	Models map[string]struct {
 		Cost *costJSON `json:"cost"`
@@ -141,17 +136,16 @@ func Load(cacheDir string, sources []string, overridesPath string, aliases map[s
 			return nil, nil, err
 		}
 		source := cmp.Or(f.ID, strings.TrimSuffix(name, ".json"))
-		var write1h, write12h *float64
+		var multiple *float64
 		if f.Billing != nil {
-			write1h = f.Billing.CacheWrite1h
-			write12h = f.Billing.CacheWrite12h
+			multiple = f.Billing.CacheWrite1h
 		}
 		for _, id := range slices.Sorted(maps.Keys(f.Models)) {
 			c := f.Models[id].Cost
 			if c == nil {
 				continue
 			}
-			p, warn := newPrice(id, source, *c, write1h, write12h)
+			p, warn := newPrice(id, source, *c, multiple)
 			if warn != "" {
 				warnings = append(warnings, warn)
 				continue
@@ -178,20 +172,14 @@ func Load(cacheDir string, sources []string, overridesPath string, aliases map[s
 		if c == nil {
 			continue
 		}
-		// The override replaces the cost; cache write multiples are provider
-		// billing, so each comes from the overrides file if it declares one,
+		// The override replaces the cost; the 1-hour multiple is provider
+		// billing, so it comes from the overrides file if it declares one,
 		// else from the source that priced the model before.
-		write1h := t.prices[id].CacheWrite1hMultiple
-		write12h := t.prices[id].CacheWrite12hMultiple
-		if f.Billing != nil {
-			if f.Billing.CacheWrite1h != nil {
-				write1h = f.Billing.CacheWrite1h
-			}
-			if f.Billing.CacheWrite12h != nil {
-				write12h = f.Billing.CacheWrite12h
-			}
+		multiple := t.prices[id].CacheWrite1hMultiple
+		if f.Billing != nil && f.Billing.CacheWrite1h != nil {
+			multiple = f.Billing.CacheWrite1h
 		}
-		p, warn := newPrice(id, "overrides", *c, write1h, write12h)
+		p, warn := newPrice(id, "overrides", *c, multiple)
 		if warn != "" {
 			warnings = append(warnings, warn)
 			continue
@@ -215,7 +203,7 @@ func readFile(name string) (providerFile, error) {
 
 // newPrice converts one cost object; a non-empty warning means the model is
 // skipped.
-func newPrice(id, source string, c costJSON, write1h, write12h *float64) (Price, string) {
+func newPrice(id, source string, c costJSON, multiple *float64) (Price, string) {
 	if c.Currency != "" && c.Currency != "USD" {
 		return Price{}, fmt.Sprintf("model %q in %s is priced in %s, not USD; skipped", id, source, c.Currency)
 	}
@@ -223,16 +211,15 @@ func newPrice(id, source string, c costJSON, write1h, write12h *float64) (Price,
 		return Price{}, fmt.Sprintf("model %q in %s has no input or output price; skipped", id, source)
 	}
 	p := Price{
-		Source:                source,
-		Input:                 *c.Input,
-		Output:                c.Output,
-		CacheRead:             c.CacheRead,
-		CacheWrite:            c.CacheWrite,
-		Reasoning:             c.Reasoning,
-		CacheWrite1hMultiple:  write1h,
-		CacheWrite12hMultiple: write12h,
-		ImageInput:            c.ImageInput,
-		ImageOutput:           c.ImageOutput,
+		Source:               source,
+		Input:                *c.Input,
+		Output:               c.Output,
+		CacheRead:            c.CacheRead,
+		CacheWrite:           c.CacheWrite,
+		Reasoning:            c.Reasoning,
+		CacheWrite1hMultiple: multiple,
+		ImageInput:           c.ImageInput,
+		ImageOutput:          c.ImageOutput,
 	}
 	for _, t := range c.Tiers {
 		if t.Tier.Type != "context" {

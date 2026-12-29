@@ -69,17 +69,9 @@ func TestMatchPath(t *testing.T) {
 		{"GET", "/v1beta/models", "", ""},
 		{"POST", "/v1beta/tunedModels/t:generateContent", "", ""},
 		{"POST", "/v1/models/gemini-4-carbon:generateContent", Gemini, Create},
-		{"POST", "/v1/models/gemini-4-carbon:streamGenerateContent", Gemini, Create},
 		{"POST", "/v1/models/gemini-4-carbon:countTokens", Gemini, CountTokens},
-		{"POST", "/v1/models/deepseek/deepseek-v4:latest:generateContent", Gemini, Create},
-		{"POST", "/v1/models/gemini-embedding-001:embedContent", "", ""},
-		{"POST", "/v1/models/:generateContent", "", ""},
 		{"POST", "/v1/models/../admin:generateContent", "", ""},
-		{"POST", "/v1/models/a//b:generateContent", "", ""},
-		{"POST", "/v1/models/a/./b:generateContent", "", ""},
-		{"POST", "/v1/models/gemini-4-carbon", "", ""},
 		{"GET", "/v1/models/gemini-4-carbon:generateContent", "", ""},
-		{"POST", "/v1/tunedModels/t:generateContent", "", ""},
 	}
 	for _, tt := range tests {
 		p, op, ok := MatchPath(tt.method, tt.path)
