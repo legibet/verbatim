@@ -28,7 +28,6 @@ import (
 	"github.com/legibet/verbatim/internal/pricing"
 	"github.com/legibet/verbatim/internal/protocol"
 	"github.com/legibet/verbatim/internal/proxy"
-	"github.com/legibet/verbatim/internal/route"
 	"github.com/legibet/verbatim/internal/store"
 )
 
@@ -465,7 +464,6 @@ func (s *server) listModels(ctx context.Context) ModelsView {
 			if !slices.Contains(m.Routes, sv.Route) {
 				m.Routes = append(m.Routes, sv.Route)
 			}
-			slices.SortStableFunc(sv.Targets, func(a, b route.Candidate) int { return a.Priority - b.Priority })
 			pv := ProtocolView{Protocol: string(sv.Protocol), Route: sv.Route, Targets: []TargetView{}}
 			for _, c := range sv.Targets {
 				t := TargetView{Provider: c.Provider, UpstreamModel: c.Model, Priority: c.Priority}
@@ -474,6 +472,7 @@ func (s *server) listModels(ctx context.Context) ModelsView {
 				}
 				pv.Targets = append(pv.Targets, t)
 			}
+			slices.SortStableFunc(pv.Targets, func(a, b TargetView) int { return a.Priority - b.Priority })
 			m.Protocols = append(m.Protocols, pv)
 		}
 		v.Models = append(v.Models, m)

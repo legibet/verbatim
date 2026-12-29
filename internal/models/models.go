@@ -40,9 +40,13 @@ type Cache struct {
 	timeout   time.Duration
 	endpoints []endpoint // endpoints discovery reads, sorted
 
-	mu    sync.Mutex
-	lists map[string]list // by config.EndpointName
-	warm  chan struct{}   // closed when Start's first round of fetches has ended
+	mu          sync.Mutex
+	lists       map[string]list // by config.EndpointName
+	gen         uint64
+	listed      []Listed
+	listedGen   uint64
+	listedValid bool
+	warm        chan struct{} // closed when Start's first round of fetches has ended
 }
 
 type endpoint struct{ provider, proto string }
@@ -51,6 +55,7 @@ func (e endpoint) name() string { return config.EndpointName(e.provider, e.proto
 
 type list struct {
 	ids     []string
+	idSet   map[string]struct{}
 	fetched time.Time // zero: never fetched successfully
 	err     string    // the last fetch's error; "" when it succeeded
 }
@@ -158,13 +163,23 @@ func (c *Cache) refresh(ctx context.Context, e endpoint) error {
 	if err != nil && ctx.Err() != nil {
 		return err
 	}
+	var idSet map[string]struct{}
+	if err == nil {
+		idSet = make(map[string]struct{}, len(ids))
+		for _, id := range ids {
+			idSet[id] = struct{}{}
+		}
+	}
 	c.mu.Lock()
 	if err != nil {
 		l := c.lists[e.name()]
 		l.err = err.Error()
 		c.lists[e.name()] = l
 	} else {
-		c.lists[e.name()] = list{ids: ids, fetched: time.Now()}
+		c.lists[e.name()] = list{ids: ids, idSet: idSet, fetched: time.Now()}
+		c.gen++
+		c.listed = nil
+		c.listedValid = false
 	}
 	c.mu.Unlock()
 	return err
@@ -246,6 +261,9 @@ type Served struct {
 // A call made while Start's first round of fetches is still running waits
 // for it, or until ctx is done, so that a client asking right after startup
 // gets the full listing; models.timeout bounds that round.
+//
+// The returned slice and its nested slices are a shared read-only snapshot;
+// callers must not modify them.
 func (c *Cache) Names(ctx context.Context) []Listed {
 	c.mu.Lock()
 	warm := c.warm
@@ -258,10 +276,13 @@ func (c *Cache) Names(ctx context.Context) []Listed {
 	}
 
 	c.mu.Lock()
-	lists := make(map[string][]string, len(c.lists))
-	for name, l := range c.lists {
-		lists[name] = l.ids
+	if c.listedValid && c.listedGen == c.gen {
+		out := c.listed
+		c.mu.Unlock()
+		return out
 	}
+	gen := c.gen
+	lists := maps.Clone(c.lists)
 	c.mu.Unlock()
 
 	seen := map[string]bool{}
@@ -290,7 +311,7 @@ func (c *Cache) Names(ctx context.Context) []Listed {
 			provider, _ := t.Split()
 			for _, proto := range c.cfg.Protocols(t) {
 				websocket := proto == string(protocol.Responses) && c.cfg.Providers[provider].Endpoints[proto].Websocket
-				for _, id := range lists[config.EndpointName(provider, proto)] {
+				for _, id := range lists[config.EndpointName(provider, proto)].ids {
 					name := id
 					if t.Model == "" {
 						if !config.MatchGlob(r.Model, id) {
@@ -337,13 +358,20 @@ func (c *Cache) Names(ctx context.Context) []Listed {
 			}
 		}
 	}
+	c.mu.Lock()
+	if c.gen == gen {
+		c.listed = out
+		c.listedGen = gen
+		c.listedValid = true
+	}
+	c.mu.Unlock()
 	return out
 }
 
-func listedTargets(proto protocol.ID, cands []route.Candidate, lists map[string][]string) []route.Candidate {
+func listedTargets(proto protocol.ID, cands []route.Candidate, lists map[string]list) []route.Candidate {
 	var targets []route.Candidate
 	for _, cand := range cands {
-		if slices.Contains(lists[config.EndpointName(cand.Provider, string(proto))], cand.Model) {
+		if _, ok := lists[config.EndpointName(cand.Provider, string(proto))].idSet[cand.Model]; ok {
 			targets = append(targets, cand)
 		}
 	}

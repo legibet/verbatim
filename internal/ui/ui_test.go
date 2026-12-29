@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -641,4 +642,55 @@ routes:
 	if len(v.Failing) != 1 || v.Failing[0].Endpoint != "bad.chat" || !strings.Contains(v.Failing[0].Error, "HTTP 404") {
 		t.Errorf("failing %+v", v.Failing)
 	}
+}
+
+func TestModelsDoesNotMutateSnapshot(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"m-1"}],"has_more":false}`)
+	}))
+	t.Cleanup(up.Close)
+
+	cfg, _, err := config.Parse(fmt.Appendf(nil, `
+providers:
+  p1: {key: k, endpoints: {chat: {base_url: %[1]s/v1}}}
+  p2: {key: k, endpoints: {chat: {base_url: %[1]s/v1}}}
+routes:
+  - model: "m-*"
+    targets:
+      - {provider: p2.chat, priority: 2}
+      - {provider: p1.chat, priority: 1}
+`, up.URL), "test.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mc := models.New(cfg, time.Hour, 5*time.Second)
+	mc.Refresh(t.Context())
+	h := New(Options{
+		Store:   newStore(t, nil),
+		Stats:   func() proxy.Stats { return proxy.Stats{} },
+		Config:  func() *config.Config { return cfg },
+		Models:  func() *models.Cache { return mc },
+		Pricing: func() *pricing.Table { return &pricing.Table{} },
+	})
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 10 {
+				v := decode[ModelsView](t, get(t, h, "/ui/api/models", ""))
+				if len(v.Models) != 1 || len(v.Models[0].Protocols) != 1 {
+					t.Errorf("unexpected models view: %+v", v)
+					return
+				}
+				targets := v.Models[0].Protocols[0].Targets
+				if len(targets) != 2 || targets[0].Provider != "p1" || targets[0].Priority != 1 ||
+					targets[1].Provider != "p2" || targets[1].Priority != 2 {
+					t.Errorf("targets = %+v, want [p1(1), p2(2)]", targets)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
