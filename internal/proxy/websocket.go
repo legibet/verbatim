@@ -879,10 +879,17 @@ func (s *responsesSocket) forwardUpstream(ctx context.Context, conn *websocket.C
 // create at the head of its lane (docs/usage-and-pricing.md).
 func (s *responsesSocket) fromUpstream(ctx context.Context, typ websocket.MessageType, data []byte) error {
 	event := protocol.ReadResponsesEvent(data)
+	streamID := event.StreamID
 	s.mu.Lock()
 	gate := s.awaiting
-	lane := s.turns[event.StreamID]
-	if len(s.turns) > 0 {
+	lane := s.turns[streamID]
+	if typ == websocket.MessageText && len(lane) == 0 && event.Type == "error" && streamID == "" && len(s.turns) == 1 {
+		for id, l := range s.turns {
+			streamID, lane = id, l
+		}
+	}
+	unmatchedStreamlessError := typ == websocket.MessageText && event.Type == "error" && event.StreamID == "" && len(lane) == 0
+	if len(s.turns) > 0 && !unmatchedStreamlessError {
 		s.timer.Reset(s.rt.cfg.Server.IdleTimeout.Std())
 	}
 	s.mu.Unlock()
@@ -955,10 +962,10 @@ func (s *responsesSocket) fromUpstream(ctx context.Context, typ websocket.Messag
 
 	x.finishSocketEvent(event)
 	s.mu.Lock()
-	if lane = s.turns[event.StreamID]; len(lane) == 1 {
-		delete(s.turns, event.StreamID)
+	if lane = s.turns[streamID]; len(lane) == 1 {
+		delete(s.turns, streamID)
 	} else {
-		s.turns[event.StreamID] = lane[1:]
+		s.turns[streamID] = lane[1:]
 	}
 	if len(s.turns) == 0 {
 		s.timer.Stop()

@@ -805,3 +805,83 @@ breaker:
 		t.Errorf("a.responses breaker = %+v, want open with 2 failures", state)
 	}
 }
+
+func TestWebSocketStreamlessErrorUncommittedBusyTurn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const (
+		create1  = `{"type":"response.create","stream_id":"s1","model":"hold"}`
+		created1 = `{"type":"response.created","stream_id":"s1","response":{"id":"a:1"}}`
+		done1    = `{"type":"response.completed","stream_id":"s1","response":{"id":"a:1"}}`
+		create2  = `{"type":"response.create","stream_id":"s2","model":"m"}`
+		err429   = `{"type":"error","status":429,"error":{"code":"rate_limit_exceeded","message":"busy"}}`
+	)
+	a := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("upstream accept: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+		// s1 completes first, leaving uncommitted busy turn s2 as the sole active lane.
+		if expectWebSocketFrame(t, ctx, conn, create1) &&
+			writeWebSocketFrame(t, ctx, conn, created1) &&
+			expectWebSocketFrame(t, ctx, conn, create2) &&
+			writeWebSocketFrame(t, ctx, conn, done1) &&
+			writeWebSocketFrame(t, ctx, conn, err429) {
+			_, _, _ = conn.Read(ctx)
+		}
+	})
+	b := newUpstream(t, echoSocket(t, ctx, "b"))
+	g := newGateway(t, "providers:\n"+websocketProvider("a", a.URL)+websocketProvider("b", b.URL)+`
+routes:
+  - model: hold
+    targets: [{provider: a}]
+  - model: m
+    targets: [{provider: a, priority: 1}, {provider: b, priority: 2}]
+affinity:
+  rules: [{key: [{header: session-id}]}]
+`)
+	conn, _ := dialResponsesWebSocket(t, ctx, g, "", http.Header{"Session-Id": {"s"}})
+	expectSocketCreate(t, ctx, conn, create1, created1)
+	if !writeWebSocketFrame(t, ctx, conn, create2) ||
+		!expectWebSocketFrame(t, ctx, conn, done1) ||
+		!expectWebSocketFrame(t, ctx, conn, err429) {
+		t.FailNow()
+	}
+	if got := g.h.inflight.Load(); got != 0 {
+		t.Fatalf("inflight after streamless error = %d, want 0", got)
+	}
+	if b.count() != 0 {
+		t.Errorf("busy socket dialed b %d times, want 0", b.count())
+	}
+	if state := g.h.rt.Load().breakers.State("a.responses"); state.Failures != 1 {
+		t.Errorf("a.responses failures = %d, want 1", state.Failures)
+	}
+	// Only hold's pin was committed; m's 429 released its reservation.
+	if pins := g.h.pins.Len(); pins != 1 {
+		t.Errorf("pins = %d, want 1 (only hold)", pins)
+	}
+	var sawBusy bool
+	for _, row := range waitWebSocketRows(t, g, 2) {
+		if row.ClientModel != "m" {
+			continue
+		}
+		sawBusy = true
+		if row.Status != http.StatusTooManyRequests || row.Outcome != outcomeErrorEvent {
+			t.Errorf("busy row = status:%d outcome:%s, want 429 %s", row.Status, row.Outcome, outcomeErrorEvent)
+		}
+		if row.TTFBMS == nil {
+			t.Error("expected ttfb_ms on busy row")
+		}
+		if got := gjson.Get(row.AttemptLog, "0.status").Int(); got != http.StatusTooManyRequests {
+			t.Errorf("attempt[0].status = %d, want 429 (%s)", got, row.AttemptLog)
+		}
+		if !strings.Contains(gjson.Get(row.AttemptLog, "0.excerpt").Str, "rate_limit_exceeded") {
+			t.Errorf("attempt[0].excerpt = %q, want rate_limit_exceeded", gjson.Get(row.AttemptLog, "0.excerpt").Str)
+		}
+	}
+	if !sawBusy {
+		t.Fatal("missing log row for busy turn m")
+	}
+}
