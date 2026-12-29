@@ -11,11 +11,11 @@ import (
 	"maps"
 	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/legibet/verbatim/internal/config"
 	"github.com/legibet/verbatim/internal/protocol"
 )
 
@@ -98,12 +98,9 @@ func cacheFiles(sources []string) ([]string, error) {
 		if err != nil {
 			return nil, fmt.Errorf("pricing.sources: %w", err)
 		}
-		name := path.Base(u.Path)
-		if name == "/" || name == "." {
+		name, ok := config.PricingCacheFile(u)
+		if !ok {
 			return nil, fmt.Errorf("pricing.sources: %q has no file name in its path", s)
-		}
-		if !strings.HasSuffix(name, ".json") {
-			name += ".json"
 		}
 		if i := slices.Index(names, name); i >= 0 {
 			return nil, fmt.Errorf("pricing.sources: %q and %q share the cache file name %s", sources[i], s, name)

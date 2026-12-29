@@ -743,9 +743,6 @@ func (c *checker) rest(cfg *Config) {
 	if cfg.Log.ErrorExcerptBytes < 0 {
 		c.errorf("log.error_excerpt_bytes", "must not be negative")
 	}
-	// Each source is cached under the last element of its URL path, with
-	// ".json" added if missing; this must stay in step with cacheFiles in
-	// internal/pricing, which refuses the same names at load time.
 	cacheNames := map[string]int{}
 	for i, s := range cfg.Pricing.Sources {
 		field := fmt.Sprintf("pricing.sources[%d]", i)
@@ -754,13 +751,10 @@ func (c *checker) rest(cfg *Config) {
 			c.errorf(field, "must be an absolute http or https URL")
 			continue
 		}
-		name := path.Base(u.Path)
-		if name == "/" || name == "." {
+		name, ok := PricingCacheFile(u)
+		if !ok {
 			c.errorf(field, "has no file name in its path, which names its cache file")
 			continue
-		}
-		if !strings.HasSuffix(name, ".json") {
-			name += ".json"
 		}
 		if j, ok := cacheNames[name]; ok {
 			c.errorf(field, "shares the cache file name %s with pricing.sources[%d]", name, j)
@@ -780,6 +774,20 @@ func (c *checker) rest(cfg *Config) {
 	if cfg.Pricing.Cache == "" {
 		c.errorf("pricing.cache", "required")
 	}
+}
+
+// PricingCacheFile returns the cache file name for a pricing source URL: the
+// last element of its path, with ".json" added if missing. It reports false
+// when the path has no file name.
+func PricingCacheFile(u *url.URL) (string, bool) {
+	name := path.Base(u.Path)
+	if name == "/" || name == "." {
+		return "", false
+	}
+	if !strings.HasSuffix(name, ".json") {
+		name += ".json"
+	}
+	return name, true
 }
 
 // Redacted returns a deep copy for display with secrets replaced by "***":
