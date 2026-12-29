@@ -393,58 +393,32 @@ func (s *responsesSocket) createIdle(ctx context.Context, x *exchange, body []by
 
 		// If the attached upstream already exited (e.g. closed right after a
 		// failover error event), clear it so a later candidate dials fresh.
-		if s.upDone != nil {
-			select {
-			case <-s.upDone:
-				s.up, s.provider, s.upDone, s.upErr = nil, "", nil, nil
-			default:
-			}
+		select {
+		case <-s.upDone:
+			s.up, s.provider, s.upDone, s.upErr = nil, "", nil, nil
+		default:
 		}
 		// Never reuse an upstream socket twice in one create after it returned
 		// a failover error: many servers close the socket right after the error.
 		reuse := c.Provider == s.provider && !reusedFailed
 		var trial *websocket.Conn
 		if !reuse {
-			conn, resp, err := s.dial(ctx, x, c.TargetID)
-			if err != nil {
-				a.MS = time.Since(start).Milliseconds()
-				var respBody []byte
-				if resp != nil {
-					a.Status = resp.StatusCode
-					if resp.Body != nil {
-						respBody, _ = io.ReadAll(resp.Body) // Dial retains at most 1 KiB on failure.
-						resp.Body.Close()
-					}
-				}
-				if aborted, rerr := s.abortIdleAttempt(ctx, x, c.Provider, endpoint, probe, a, nil); aborted {
-					return rerr, false
-				}
+			res := s.dialIdleCandidate(ctx, x, c, endpoint, probe, a, start)
+			if res.aborted {
+				return res.err, false
+			}
+			if res.stop {
+				lastEvent = nil
+				status, code, message = res.status, res.code, res.message
+				break
+			}
+			if res.conn == nil {
 				dialFailed[c.Provider] = true
 				lastEvent = nil
-				status, code, message = http.StatusBadGateway, "all_upstreams_failed", err.Error()
-				if resp != nil {
-					a.Excerpt = excerpt(respBody, resp.Header, x.rt.cfg.Log.ErrorExcerptBytes)
-					if resp.StatusCode >= 400 {
-						status, code = resp.StatusCode, "upstream_handshake_failed"
-						if len(respBody) > 0 {
-							message = string(respBody)
-						}
-					}
-				}
-				if a.Status < 400 {
-					a.Error = message
-				}
-				x.attempts = append(x.attempts, a)
-				x.verdict(endpoint, probe, resp == nil || counted(a.Status))
-				warnSocketRefused(c.Provider, c.Model, a.Status, x.row.RequestID)
-				// 426 means this endpoint has no WebSocket; another candidate may.
-				if a.Status >= 400 && a.Status != http.StatusUpgradeRequired && !failover(a.Status, s.rt.cfg.Providers[c.Provider].FailoverOn) {
-					break
-				}
+				status, code, message = res.status, res.code, res.message
 				continue
 			}
-			conn.SetReadLimit(max(32<<20, s.rt.cfg.Server.MaxBodyBytes))
-			trial = conn
+			trial = res.conn
 		}
 
 		timeout := s.rt.cfg.Providers[c.Provider].Endpoints[string(protocol.Responses)].HeaderTimeout.Std()
@@ -505,6 +479,62 @@ func (s *responsesSocket) createIdle(ctx context.Context, x *exchange, body []by
 	x.fail(status, code, message)
 	x.record()
 	return s.replyError(ctx, x.row.Status, x.failure.code, x.failure.message, streamID), false
+}
+
+type dialOutcome struct {
+	conn    *websocket.Conn
+	aborted bool
+	err     error
+	stop    bool // non-failover handshake status; stop trying further candidates
+	status  int
+	code    string
+	message string
+}
+
+func (s *responsesSocket) dialIdleCandidate(
+	ctx context.Context, x *exchange, c route.Candidate, endpoint string,
+	probe *route.Probe, a attemptJSON, start time.Time,
+) dialOutcome {
+	conn, resp, err := s.dial(ctx, x, c.TargetID)
+	if err == nil {
+		conn.SetReadLimit(max(32<<20, s.rt.cfg.Server.MaxBodyBytes))
+		return dialOutcome{conn: conn}
+	}
+	a.MS = time.Since(start).Milliseconds()
+	var respBody []byte
+	if resp != nil {
+		a.Status = resp.StatusCode
+		if resp.Body != nil {
+			respBody, _ = io.ReadAll(resp.Body) // Dial retains at most 1 KiB on failure.
+			resp.Body.Close()
+		}
+	}
+	if aborted, rerr := s.abortIdleAttempt(ctx, x, c.Provider, endpoint, probe, a, nil); aborted {
+		return dialOutcome{aborted: true, err: rerr}
+	}
+	out := dialOutcome{
+		status:  http.StatusBadGateway,
+		code:    "all_upstreams_failed",
+		message: err.Error(),
+	}
+	if resp != nil {
+		a.Excerpt = excerpt(respBody, resp.Header, x.rt.cfg.Log.ErrorExcerptBytes)
+		if resp.StatusCode >= 400 {
+			out.status, out.code = resp.StatusCode, "upstream_handshake_failed"
+			if len(respBody) > 0 {
+				out.message = string(respBody)
+			}
+		}
+	}
+	if a.Status < 400 {
+		a.Error = out.message
+	}
+	x.attempts = append(x.attempts, a)
+	x.verdict(endpoint, probe, resp == nil || counted(a.Status))
+	warnSocketRefused(c.Provider, c.Model, a.Status, x.row.RequestID)
+	// 426 means this endpoint has no WebSocket; another candidate may.
+	out.stop = a.Status >= 400 && a.Status != http.StatusUpgradeRequired && !failover(a.Status, s.rt.cfg.Providers[c.Provider].FailoverOn)
+	return out
 }
 
 // createBusy forwards a create on an already-busy upstream socket without
@@ -707,14 +737,7 @@ func (s *responsesSocket) commitIdleFirstEvent(
 	x.row.TTFBMS = new(time.Since(x.start).Milliseconds())
 	x.rt.breakers.Success(endpoint, probe)
 	x.commitSocketPin(c.TargetID)
-	var owned bool
-	if fe.event.ResponseID != "" {
-		if err := s.h.store.RecordOwner(fe.event.ResponseID, c.Provider, c.Model); err != nil {
-			slog.Warn("response ownership not recorded", "request_id", x.row.RequestID, "err", err)
-		} else {
-			owned = true
-		}
-	}
+	owned := s.recordOwner(x, fe.event.ResponseID, c.Provider, c.Model)
 	if fe.event.Usage.Raw != nil {
 		x.setUsage(fe.event.Usage, c.Model)
 	}
@@ -725,11 +748,7 @@ func (s *responsesSocket) commitIdleFirstEvent(
 		if trial != nil {
 			_ = trial.CloseNow()
 		}
-		if errors.Is(context.Cause(ctx), errShutdown) {
-			x.truncated(errShutdown.Error())
-		} else {
-			x.cancelled(err.Error())
-		}
+		x.failSocketWrite(ctx, err)
 		x.record()
 		return err, false
 	}
@@ -755,25 +774,38 @@ func (s *responsesSocket) returnLastEvent(ctx context.Context, x *exchange, fe s
 	x.committed, x.forwarded = true, true
 	x.row.Status = http.StatusOK
 	x.row.TTFBMS = new(time.Since(x.start).Milliseconds())
-	if fe.event.ResponseID != "" && x.row.Provider != nil && x.row.UpstreamModel != nil {
-		if err := s.h.store.RecordOwner(fe.event.ResponseID, *x.row.Provider, *x.row.UpstreamModel); err != nil {
-			slog.Warn("response ownership not recorded", "request_id", x.row.RequestID, "err", err)
-		}
-	}
-	if fe.event.Usage.Raw != nil && x.row.UpstreamModel != nil {
+	s.recordOwner(x, fe.event.ResponseID, *x.row.Provider, *x.row.UpstreamModel)
+	if fe.event.Usage.Raw != nil {
 		x.setUsage(fe.event.Usage, *x.row.UpstreamModel)
 	}
 	x.finishSocketEvent(fe.event)
 	err := s.write(ctx, s.client, fe.typ, fe.data)
 	if err != nil {
-		if errors.Is(context.Cause(ctx), errShutdown) {
-			x.truncated(errShutdown.Error())
-		} else {
-			x.cancelled(err.Error())
-		}
+		x.failSocketWrite(ctx, err)
 	}
 	x.record()
 	return err
+}
+
+// recordOwner persists response.id ownership before forwarding the event
+// carrying it (docs/affinity.md). It reports whether ownership was recorded.
+func (s *responsesSocket) recordOwner(x *exchange, responseID, provider, model string) bool {
+	if responseID == "" {
+		return false
+	}
+	if err := s.h.store.RecordOwner(responseID, provider, model); err != nil {
+		slog.Warn("response ownership not recorded", "request_id", x.row.RequestID, "err", err)
+		return false
+	}
+	return true
+}
+
+func (x *exchange) failSocketWrite(ctx context.Context, err error) {
+	if errors.Is(context.Cause(ctx), errShutdown) {
+		x.truncated(errShutdown.Error())
+	} else {
+		x.cancelled(err.Error())
+	}
 }
 
 func warnSocketRefused(provider, upstreamModel string, status int, requestID string) {
@@ -936,12 +968,8 @@ func (s *responsesSocket) fromUpstream(ctx context.Context, typ websocket.Messag
 	}
 	// The client may continue from the id the moment it reads it, so the
 	// owner is recorded before the event is forwarded (docs/affinity.md).
-	if !turn.owned && event.ResponseID != "" {
-		if err := s.h.store.RecordOwner(event.ResponseID, provider, model); err != nil {
-			slog.Warn("response ownership not recorded", "request_id", x.row.RequestID, "err", err)
-		} else {
-			turn.owned = true
-		}
+	if !turn.owned {
+		turn.owned = s.recordOwner(x, event.ResponseID, provider, model)
 	}
 	if event.Usage.Raw != nil {
 		x.setUsage(event.Usage, model)
@@ -967,11 +995,7 @@ func (s *responsesSocket) fromUpstream(ctx context.Context, typ websocket.Messag
 	s.h.inflight.Add(-1)
 	err := s.write(ctx, s.client, typ, data)
 	if err != nil {
-		if errors.Is(context.Cause(ctx), errShutdown) {
-			x.truncated(errShutdown.Error())
-		} else {
-			x.cancelled(err.Error())
-		}
+		x.failSocketWrite(ctx, err)
 	}
 	x.record()
 	s.mu.Lock()
