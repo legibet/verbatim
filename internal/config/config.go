@@ -817,37 +817,47 @@ func (c *Config) Redacted() *Config {
 			eps[proto] = e
 		}
 		p.Endpoints = eps
-		if p.Headers != nil {
-			h := make(map[string]*string, len(p.Headers))
-			for k, v := range p.Headers {
-				if v != nil {
-					v = new(mask)
-				}
-				h[k] = v
+		h := make(map[string]*string, len(p.Headers))
+		for k, v := range p.Headers {
+			if v != nil {
+				v = new(mask)
 			}
-			p.Headers = h
+			h[k] = v
 		}
-		p.Overrides = slices.Clone(p.Overrides)
+		p.Headers = h
+		p.Overrides = cloneNonNil(p.Overrides)
 		for i, o := range p.Overrides {
 			if o.Set != nil {
 				p.Overrides[i].Set = new(*o.Set)
 			}
 		}
+		p.FailoverOn = cloneNonNil(p.FailoverOn)
 		r.Providers[name] = p
 	}
 
-	r.Routes = slices.Clone(c.Routes)
+	r.Routes = cloneNonNil(c.Routes)
 	for i, rt := range r.Routes {
-		r.Routes[i].Targets = slices.Clone(rt.Targets)
+		r.Routes[i].Targets = cloneNonNil(rt.Targets)
 		if rt.Discover != nil {
 			r.Routes[i].Discover = new(*rt.Discover)
 		}
 	}
-	r.Affinity.Rules = slices.Clone(c.Affinity.Rules)
+	r.Affinity.Rules = cloneNonNil(c.Affinity.Rules)
 	for i, rule := range r.Affinity.Rules {
-		r.Affinity.Rules[i].Key = slices.Clone(rule.Key)
+		r.Affinity.Rules[i].Key = cloneNonNil(rule.Key)
 	}
-	r.Pricing.Sources = slices.Clone(c.Pricing.Sources)
-	r.Pricing.Aliases = maps.Clone(c.Pricing.Aliases)
+	r.Pricing.Sources = cloneNonNil(c.Pricing.Sources)
+	if c.Pricing.Aliases == nil {
+		r.Pricing.Aliases = map[string]string{}
+	} else {
+		r.Pricing.Aliases = maps.Clone(c.Pricing.Aliases)
+	}
 	return &r
+}
+
+func cloneNonNil[T any](s []T) []T {
+	if len(s) == 0 {
+		return []T{}
+	}
+	return slices.Clone(s)
 }

@@ -430,7 +430,8 @@ func TestConfigRedacted(t *testing.T) {
 	if server["api_key"] != "***" || server["header_timeout"] != "1m0s" {
 		t.Errorf("server %v", server)
 	}
-	alpha := v["providers"].(map[string]any)["alpha"].(map[string]any)
+	providers := v["providers"].(map[string]any)
+	alpha := providers["alpha"].(map[string]any)
 	headers := alpha["headers"].(map[string]any)
 	if alpha["key"] != "***" || headers["x-title"] != "***" || headers["x-drop"] != nil {
 		t.Errorf("alpha %v", alpha)
@@ -438,8 +439,94 @@ func TestConfigRedacted(t *testing.T) {
 	if _, ok := headers["x-drop"]; !ok {
 		t.Errorf("a removing header must stay visible as null: %v", headers)
 	}
+	alphaChat := alpha["endpoints"].(map[string]any)["chat"].(map[string]any)
+	if _, ok := alphaChat["websocket"]; ok {
+		t.Errorf("zero websocket should be omitted: %v", alphaChat)
+	}
+	beta := providers["beta"].(map[string]any)
+	if m, ok := beta["headers"].(map[string]any); !ok || len(m) != 0 {
+		t.Errorf("empty beta.headers = %T %v, want {}", beta["headers"], beta["headers"])
+	}
+	if s, ok := beta["overrides"].([]any); !ok || len(s) != 0 {
+		t.Errorf("empty beta.overrides = %T %v, want []", beta["overrides"], beta["overrides"])
+	}
+	if s, ok := beta["failover_on"].([]any); !ok || len(s) != 0 {
+		t.Errorf("empty beta.failover_on = %T %v, want []", beta["failover_on"], beta["failover_on"])
+	}
+	affinity := v["affinity"].(map[string]any)
+	if s, ok := affinity["rules"].([]any); !ok || len(s) != 0 {
+		t.Errorf("empty affinity.rules = %T %v, want []", affinity["rules"], affinity["rules"])
+	}
+	pricing := v["pricing"].(map[string]any)
+	if s, ok := pricing["sources"].([]any); !ok || len(s) != 0 {
+		t.Errorf("empty pricing.sources = %T %v, want []", pricing["sources"], pricing["sources"])
+	}
+	if m, ok := pricing["aliases"].(map[string]any); !ok || len(m) != 0 {
+		t.Errorf("empty pricing.aliases = %T %v, want {}", pricing["aliases"], pricing["aliases"])
+	}
 	if v["log"].(map[string]any)["retention"] != "90d" {
 		t.Errorf("log %v", v["log"])
+	}
+
+	// Verify omitempty fields on overrides, affinity key sources, and websocket.
+	cfg, _, err := config.Parse([]byte(`
+providers:
+  p:
+    overrides:
+      - delete: reasoning
+      - set: {path: temperature, value: 0.5}
+    endpoints:
+      responses: {base_url: "http://127.0.0.1:9000/v1", auth: none, websocket: true}
+routes:
+  - model: "*"
+    targets: [{provider: p}]
+affinity:
+  rules:
+    - key:
+        - {header: x-session}
+        - {body: user}
+`), "omitempty.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h2 := New(Options{
+		Store:  newStore(t, nil),
+		Stats:  func() proxy.Stats { return proxy.Stats{} },
+		Config: func() *config.Config { return cfg },
+	})
+	v2 := decode[map[string]any](t, get(t, h2, "/ui/api/config", ""))
+	p := v2["providers"].(map[string]any)["p"].(map[string]any)
+	ep := p["endpoints"].(map[string]any)["responses"].(map[string]any)
+	if ep["websocket"] != true {
+		t.Errorf("websocket = %v, want true", ep["websocket"])
+	}
+	overrides := p["overrides"].([]any)
+	ov0, ov1 := overrides[0].(map[string]any), overrides[1].(map[string]any)
+	if ov0["delete"] != "reasoning" {
+		t.Errorf("override[0] = %v", ov0)
+	}
+	if _, ok := ov0["set"]; ok {
+		t.Errorf("override[0] should omit nil set: %v", ov0)
+	}
+	if _, ok := ov1["delete"]; ok {
+		t.Errorf("override[1] should omit empty delete: %v", ov1)
+	}
+	if ov1["set"].(map[string]any)["path"] != "temperature" {
+		t.Errorf("override[1] = %v", ov1)
+	}
+	keys := v2["affinity"].(map[string]any)["rules"].([]any)[0].(map[string]any)["key"].([]any)
+	k0, k1 := keys[0].(map[string]any), keys[1].(map[string]any)
+	if k0["header"] != "x-session" {
+		t.Errorf("key[0] = %v", k0)
+	}
+	if _, ok := k0["body"]; ok {
+		t.Errorf("key[0] should omit empty body: %v", k0)
+	}
+	if k1["body"] != "user" {
+		t.Errorf("key[1] = %v", k1)
+	}
+	if _, ok := k1["header"]; ok {
+		t.Errorf("key[1] should omit empty header: %v", k1)
 	}
 }
 

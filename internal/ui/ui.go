@@ -21,8 +21,6 @@ import (
 	"sync"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/legibet/verbatim/internal/config"
 	"github.com/legibet/verbatim/internal/models"
 	"github.com/legibet/verbatim/internal/pricing"
@@ -483,21 +481,9 @@ func (s *server) listModels(ctx context.Context) ModelsView {
 	return v
 }
 
-// configView returns the redacted configuration. The config structs carry
-// only yaml tags, so it goes through YAML to keep the file's own key names
-// and duration syntax.
+// configView returns the redacted configuration.
 func (s *server) configView(w http.ResponseWriter, r *http.Request) {
-	b, err := yaml.Marshal(s.config().Redacted())
-	if err != nil {
-		s.internalError(w, err)
-		return
-	}
-	var v map[string]any
-	if err := yaml.Unmarshal(b, &v); err != nil {
-		s.internalError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, v)
+	writeJSON(w, http.StatusOK, s.config().Redacted())
 }
 
 // configReloadView is the response of POST /ui/api/config/reload.

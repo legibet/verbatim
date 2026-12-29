@@ -768,6 +768,7 @@ providers:
       x-drop: null
     overrides:
       - set: {path: a, value: 1}
+    failover_on: [502]
   n:
     endpoints:
       chat: {base_url: "http://127.0.0.1/v1", auth: none}
@@ -785,8 +786,9 @@ pricing:
 		t.Errorf("api_key = %q", r.Server.APIKey)
 	}
 	p := r.Providers["p"]
-	if p.Key != "***" || r.Providers["n"].Key != "" {
-		t.Errorf("keys = %q, %q", p.Key, r.Providers["n"].Key)
+	n := r.Providers["n"]
+	if p.Key != "***" || n.Key != "" {
+		t.Errorf("keys = %q, %q", p.Key, n.Key)
 	}
 	if got := p.Endpoints["chat"].BaseURL; got != "https://x.example/v1" {
 		t.Errorf("base_url = %q", got)
@@ -794,9 +796,14 @@ pricing:
 	if *p.Headers["x-token"] != "***" || p.Headers["x-drop"] != nil {
 		t.Errorf("headers = %v / %v", *p.Headers["x-token"], p.Headers["x-drop"])
 	}
+	if n.Headers == nil || n.Overrides == nil || n.FailoverOn == nil || r.Pricing.Sources == nil {
+		t.Errorf("empty collections must be non-nil: headers=%v overrides=%v failover_on=%v sources=%v",
+			n.Headers == nil, n.Overrides == nil, n.FailoverOn == nil, r.Pricing.Sources == nil)
+	}
 
 	// Mutating the copy must not reach the original.
 	p.Overrides[0].Set.Path = "changed"
+	p.FailoverOn[0] = 503
 	p.Endpoints["chat"] = Endpoint{}
 	r.Routes[0].Targets[0].Provider = "changed"
 	*r.Routes[0].Discover = false
@@ -806,7 +813,7 @@ pricing:
 	o := cfg.Providers["p"]
 	if cfg.Server.APIKey != "client-secret" || o.Key != "provider-secret" || *o.Headers["x-token"] != "header-secret" ||
 		o.Endpoints["chat"].BaseURL != "https://user:pass@x.example/v1" || o.Overrides[0].Set.Path != "a" ||
-		cfg.Routes[0].Targets[0].Provider != "p" || !*cfg.Routes[0].Discover ||
+		o.FailoverOn[0] != 502 || cfg.Routes[0].Targets[0].Provider != "p" || !*cfg.Routes[0].Discover ||
 		cfg.Affinity.Rules[0].Key[0].Header != "x-s" || cfg.Pricing.Aliases["a"] != "b" {
 		t.Errorf("original mutated: %+v", cfg)
 	}
