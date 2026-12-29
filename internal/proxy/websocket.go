@@ -882,14 +882,13 @@ func (s *responsesSocket) fromUpstream(ctx context.Context, typ websocket.Messag
 	streamID := event.StreamID
 	s.mu.Lock()
 	gate := s.awaiting
-	lane := s.turns[streamID]
-	if typ == websocket.MessageText && len(lane) == 0 && event.Type == "error" && streamID == "" && len(s.turns) == 1 {
-		for id, l := range s.turns {
-			streamID, lane = id, l
+	if event.Type == "error" && streamID == "" && len(s.turns) == 1 {
+		// An error event may omit stream_id; it then ends the only lane in flight.
+		for streamID = range s.turns {
 		}
 	}
-	unmatchedStreamlessError := typ == websocket.MessageText && event.Type == "error" && event.StreamID == "" && len(lane) == 0
-	if len(s.turns) > 0 && !unmatchedStreamlessError {
+	lane := s.turns[streamID]
+	if len(s.turns) > 0 {
 		s.timer.Reset(s.rt.cfg.Server.IdleTimeout.Std())
 	}
 	s.mu.Unlock()

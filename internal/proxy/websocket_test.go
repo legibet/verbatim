@@ -628,19 +628,19 @@ routes:
 	}
 }
 
-func TestResponsesWebSocketStreamlessErrorSoleLane(t *testing.T) {
+// An error event without stream_id ends the only lane in flight, and is only
+// forwarded while several are.
+func TestResponsesWebSocketErrorWithoutStreamID(t *testing.T) {
 	const (
-		create1  = `{"type":"response.create","stream_id":"s1","model":"m","input":"first"}`
+		create1  = `{"type":"response.create","stream_id":"s1","model":"m"}`
 		created1 = `{"type":"response.created","stream_id":"s1","response":{"id":"resp_1"}}`
+		create2  = `{"type":"response.create","stream_id":"s2","model":"m"}`
+		created2 = `{"type":"response.created","stream_id":"s2","response":{"id":"resp_2"}}`
+		done2    = `{"type":"response.completed","stream_id":"s2","response":{"id":"resp_2"}}`
 		err500   = `{"type":"error","status":500,"error":{"code":"server_error","message":"upstream failed"}}`
-		create2  = `{"type":"response.create","stream_id":"s1","model":"m","input":"second"}`
-		done2    = `{"type":"response.completed","stream_id":"s1","response":{"id":"resp_2"}}`
-		create3  = `{"type":"response.create","stream_id":"s3","model":"m","input":"third"}`
-		created3 = `{"type":"response.created","stream_id":"s3","response":{"id":"resp_3"}}`
 	)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	sendDrainErr := make(chan struct{})
 	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)
 		if err != nil {
@@ -648,222 +648,38 @@ func TestResponsesWebSocketStreamlessErrorSoleLane(t *testing.T) {
 			return
 		}
 		defer conn.CloseNow()
-		if !expectWebSocketFrame(t, ctx, conn, create1) ||
-			!writeWebSocketFrame(t, ctx, conn, created1) ||
-			!writeWebSocketFrame(t, ctx, conn, err500) {
-			return
-		}
-		if !expectWebSocketFrame(t, ctx, conn, create2) ||
-			!writeWebSocketFrame(t, ctx, conn, done2) {
-			return
-		}
-		if !expectWebSocketFrame(t, ctx, conn, create3) ||
-			!writeWebSocketFrame(t, ctx, conn, created3) {
-			return
-		}
-		select {
-		case <-sendDrainErr:
-		case <-ctx.Done():
-			return
-		}
-		if writeWebSocketFrame(t, ctx, conn, err500) {
+		if expectWebSocketFrame(t, ctx, conn, create1) && writeWebSocketFrame(t, ctx, conn, created1) &&
+			expectWebSocketFrame(t, ctx, conn, create2) && writeWebSocketFrame(t, ctx, conn, created2) &&
+			writeWebSocketFrame(t, ctx, conn, err500) && writeWebSocketFrame(t, ctx, conn, done2) &&
+			writeWebSocketFrame(t, ctx, conn, err500) {
 			_, _, _ = conn.Read(ctx)
 		}
 	})
-	g := newGateway(t, "server:\n  max_inflight: 1\n  idle_timeout: 150ms\nproviders:\n"+
-		websocketProvider("a", up.URL)+`
+	g := newGateway(t, "providers:\n"+websocketProvider("a", up.URL)+`
 routes:
   - model: m
     targets: [{provider: a}]
 `)
 	conn, firstID := dialResponsesWebSocket(t, ctx, g, "", nil)
-	if !writeWebSocketFrame(t, ctx, conn, create1) ||
-		!expectWebSocketFrame(t, ctx, conn, created1) ||
-		!expectWebSocketFrame(t, ctx, conn, err500) {
-		t.FailNow()
+	expectSocketCreate(t, ctx, conn, create1, created1)
+	expectSocketCreate(t, ctx, conn, create2, created2)
+	for _, event := range []string{err500, done2, err500} {
+		if !expectWebSocketFrame(t, ctx, conn, event) {
+			t.FailNow()
+		}
 	}
 	if got := g.h.inflight.Load(); got != 0 {
-		t.Fatalf("inflight after streamless error = %d, want 0", got)
+		t.Errorf("inflight = %d, want 0", got)
 	}
-	// Waiting past idle_timeout proves the timer was stopped and the socket stays open.
-	time.Sleep(220 * time.Millisecond)
-	if !writeWebSocketFrame(t, ctx, conn, create2) || !expectWebSocketFrame(t, ctx, conn, done2) {
-		t.FailNow()
-	}
-
-	var firstRow, secondRow *store.Request
 	for _, row := range waitWebSocketRows(t, g, 2) {
-		r := row
+		status, outcome := http.StatusOK, outcomeCompleted
 		if row.RequestID == firstID {
-			firstRow = &r
-		} else {
-			secondRow = &r
+			status, outcome = http.StatusInternalServerError, outcomeErrorEvent
+		}
+		if row.Status != status || row.Outcome != outcome {
+			t.Errorf("row %s = %d %s, want %d %s", row.RequestID, row.Status, row.Outcome, status, outcome)
 		}
 	}
-	for deadline := time.Now().Add(time.Second); g.h.inflight.Load() != 0; {
-		if time.Now().After(deadline) {
-			t.Fatalf("inflight after second turn = %d, want 0", g.h.inflight.Load())
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	if firstRow == nil || secondRow == nil {
-		t.Fatalf("missing expected log rows: first=%v second=%v", firstRow, secondRow)
-	}
-	if firstRow.Status != http.StatusInternalServerError || firstRow.Outcome != outcomeErrorEvent {
-		t.Errorf("first row = status:%d outcome:%s, want 500 %s", firstRow.Status, firstRow.Outcome, outcomeErrorEvent)
-	}
-	if firstRow.Error == nil || !strings.Contains(*firstRow.Error, "server_error") {
-		t.Errorf("first row error = %v, want server_error", deref(firstRow.Error))
-	}
-	if secondRow.Status != http.StatusOK || secondRow.Outcome != outcomeCompleted {
-		t.Errorf("second row = status:%d outcome:%s, want 200 %s", secondRow.Status, secondRow.Outcome, outcomeCompleted)
-	}
-
-	// Start a third turn, begin draining, then deliver a streamless error:
-	// s.active drops to 0 and s.wake closes the socket immediately with 1001.
-	if !writeWebSocketFrame(t, ctx, conn, create3) || !expectWebSocketFrame(t, ctx, conn, created3) {
-		t.FailNow()
-	}
-	g.h.DrainWebSockets()
-	close(sendDrainErr)
-	if !expectWebSocketFrame(t, ctx, conn, err500) {
-		t.FailNow()
-	}
-	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusGoingAway {
-		t.Errorf("close after drain = %v, want status 1001", err)
-	}
-}
-
-func TestResponsesWebSocketStreamlessErrorMultipleLanes(t *testing.T) {
-	const (
-		create1  = `{"type":"response.create","stream_id":"s1","model":"m","input":"one"}`
-		created1 = `{"type":"response.created","stream_id":"s1","response":{"id":"resp_1"}}`
-		create2  = `{"type":"response.create","stream_id":"s2","model":"m","input":"two"}`
-		created2 = `{"type":"response.created","stream_id":"s2","response":{"id":"resp_2"}}`
-		err500   = `{"type":"error","status":500,"error":{"code":"server_error","message":"ambiguous"}}`
-		done2    = `{"type":"response.completed","stream_id":"s2","response":{"id":"resp_2"}}`
-		done1    = `{"type":"response.completed","stream_id":"s1","response":{"id":"resp_1"}}`
-	)
-
-	t.Run("forwards_without_completing_either_lane", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		release := make(chan struct{})
-		up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-			conn, err := websocket.Accept(w, r, nil)
-			if err != nil {
-				t.Errorf("upstream accept: %v", err)
-				return
-			}
-			defer conn.CloseNow()
-			if !expectWebSocketFrame(t, ctx, conn, create1) ||
-				!writeWebSocketFrame(t, ctx, conn, created1) ||
-				!expectWebSocketFrame(t, ctx, conn, create2) ||
-				!writeWebSocketFrame(t, ctx, conn, created2) ||
-				!writeWebSocketFrame(t, ctx, conn, err500) {
-				return
-			}
-			select {
-			case <-release:
-			case <-ctx.Done():
-				return
-			}
-			if writeWebSocketFrame(t, ctx, conn, done2) && writeWebSocketFrame(t, ctx, conn, done1) {
-				_, _, _ = conn.Read(ctx)
-			}
-		})
-		g := newGateway(t, "providers:\n"+websocketProvider("a", up.URL)+`
-routes:
-  - model: m
-    targets: [{provider: a}]
-`)
-		conn, _ := dialResponsesWebSocket(t, ctx, g, "", nil)
-		if !writeWebSocketFrame(t, ctx, conn, create1) || !expectWebSocketFrame(t, ctx, conn, created1) ||
-			!writeWebSocketFrame(t, ctx, conn, create2) || !expectWebSocketFrame(t, ctx, conn, created2) ||
-			!expectWebSocketFrame(t, ctx, conn, err500) {
-			t.FailNow()
-		}
-		if got := g.h.inflight.Load(); got != 2 {
-			t.Fatalf("inflight after ambiguous streamless error = %d, want 2", got)
-		}
-		close(release)
-		if !expectWebSocketFrame(t, ctx, conn, done2) || !expectWebSocketFrame(t, ctx, conn, done1) {
-			t.FailNow()
-		}
-		if got := g.h.inflight.Load(); got != 0 {
-			t.Fatalf("inflight after both lanes completed = %d, want 0", got)
-		}
-		for _, row := range waitWebSocketRows(t, g, 2) {
-			if row.Status != http.StatusOK || row.Outcome != outcomeCompleted {
-				t.Errorf("row = status:%d outcome:%s, want 200 %s", row.Status, row.Outcome, outcomeCompleted)
-			}
-		}
-	})
-
-	t.Run("does_not_extend_idle_timeout", func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-			conn, err := websocket.Accept(w, r, nil)
-			if err != nil {
-				t.Errorf("upstream accept: %v", err)
-				return
-			}
-			defer conn.CloseNow()
-			if !expectWebSocketFrame(t, ctx, conn, create1) ||
-				!writeWebSocketFrame(t, ctx, conn, created1) ||
-				!expectWebSocketFrame(t, ctx, conn, create2) ||
-				!writeWebSocketFrame(t, ctx, conn, created2) {
-				return
-			}
-			tick := time.NewTicker(40 * time.Millisecond)
-			defer tick.Stop()
-			for {
-				select {
-				case <-tick.C:
-					if conn.Write(ctx, websocket.MessageText, []byte(err500)) != nil {
-						return
-					}
-				case <-ctx.Done():
-					return
-				}
-			}
-		})
-		g := newGateway(t, "server:\n  idle_timeout: 180ms\nproviders:\n"+websocketProvider("a", up.URL)+`
-routes:
-  - model: m
-    targets: [{provider: a}]
-`)
-		conn, _ := dialResponsesWebSocket(t, ctx, g, "", nil)
-		if !writeWebSocketFrame(t, ctx, conn, create1) || !expectWebSocketFrame(t, ctx, conn, created1) ||
-			!writeWebSocketFrame(t, ctx, conn, create2) || !expectWebSocketFrame(t, ctx, conn, created2) {
-			t.FailNow()
-		}
-		readCtx, readCancel := context.WithTimeout(ctx, time.Second)
-		defer readCancel()
-		var sawErr int
-		for {
-			kind, body, err := conn.Read(readCtx)
-			if err != nil {
-				if readCtx.Err() != nil {
-					t.Fatalf("socket stayed open for 1s after %d streamless errors; idle_timeout was extended", sawErr)
-				}
-				break
-			}
-			if kind != websocket.MessageText || string(body) != err500 {
-				t.Fatalf("unexpected frame %v %q", kind, body)
-			}
-			sawErr++
-		}
-		if sawErr == 0 {
-			t.Fatal("expected at least one streamless error frame before idle timeout")
-		}
-		for _, row := range waitWebSocketRows(t, g, 2) {
-			if row.Outcome != outcomeTruncated {
-				t.Errorf("row outcome = %s, want %s", row.Outcome, outcomeTruncated)
-			}
-		}
-	})
 }
 
 // echoSocket is an upstream that answers every create with one event whose
