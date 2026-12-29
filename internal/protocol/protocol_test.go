@@ -68,6 +68,10 @@ func TestMatchPath(t *testing.T) {
 		{"GET", "/v1beta/models/gemini-4-carbon:generateContent", "", ""},
 		{"GET", "/v1beta/models", "", ""},
 		{"POST", "/v1beta/tunedModels/t:generateContent", "", ""},
+		{"POST", "/v1/models/gemini-4-carbon:generateContent", Gemini, Create},
+		{"POST", "/v1/models/gemini-4-carbon:countTokens", Gemini, CountTokens},
+		{"POST", "/v1/models/../admin:generateContent", "", ""},
+		{"GET", "/v1/models/gemini-4-carbon:generateContent", "", ""},
 	}
 	for _, tt := range tests {
 		p, op, ok := MatchPath(tt.method, tt.path)

@@ -98,6 +98,14 @@ data: {"type":"response.failed","sequence_number":1,"response":{"id":"resp_faile
 
 `
 
+const responsesCancelledStream = `event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_cancel1","object":"response","status":"in_progress","usage":null}}
+
+event: response.cancelled
+data: {"type":"response.cancelled","sequence_number":1,"response":{"id":"resp_cancel1","object":"response","status":"cancelled","usage":{"input_tokens":1200,"input_tokens_details":{"cached_tokens":1000},"output_tokens":45,"output_tokens_details":{"reasoning_tokens":20},"total_tokens":1245}}}
+
+`
+
 const responsesErrorEvent = `event: response.created
 data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_err2","object":"response","status":"in_progress","usage":null}}
 
@@ -276,6 +284,14 @@ func TestStreamUsage(t *testing.T) {
 			want:    "in=900 cr=- cw=- cw1h=- out=0 rs=-",
 			respID:  "resp_failed1",
 			errorEv: true,
+		},
+		{
+			name:   "responses cancelled",
+			id:     Responses,
+			stream: responsesCancelledStream,
+			want:   "in=200 cr=1000 cw=- cw1h=- out=45 rs=20",
+			raw:    `{"input_tokens":1200,"input_tokens_details":{"cached_tokens":1000},"output_tokens":45,"output_tokens_details":{"reasoning_tokens":20},"total_tokens":1245}`,
+			respID: "resp_cancel1",
 		},
 		{
 			name:    "responses error event",

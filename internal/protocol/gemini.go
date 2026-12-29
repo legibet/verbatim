@@ -13,17 +13,19 @@ import (
 )
 
 // geminiProtocol is the Gemini API's generateContent family. Its paths name
-// the model and the method, /v1beta/models/{model}:{method}, and a request
-// streams when its method is streamGenerateContent; the body carries neither.
-// Body fields are read in the camelCase spelling the SDKs send.
+// the model and the method, /v1beta/models/{model}:{method} or the same under
+// /v1, and a request streams when its method is streamGenerateContent; the
+// body carries neither. Body fields are read in the camelCase spelling the
+// SDKs send.
 type geminiProtocol struct{}
-
-const geminiModelsPath = "/v1beta/models/"
 
 // geminiPath splits a request path into its model and method. The method
 // follows the last colon, since a model name may hold one itself.
 func geminiPath(path string) (model, method string, ok bool) {
-	rest, ok := strings.CutPrefix(path, geminiModelsPath)
+	rest, ok := strings.CutPrefix(path, "/v1beta/models/")
+	if !ok {
+		rest, ok = strings.CutPrefix(path, "/v1/models/")
+	}
 	if !ok {
 		return "", "", false
 	}
@@ -60,10 +62,12 @@ func (geminiProtocol) Match(method, path string) (Operation, bool) {
 	return "", false
 }
 
-// Suffix is the client's path with the upstream model in place of its own.
+// Suffix is the client's path, API version included, with the upstream model
+// in place of its own.
 func (geminiProtocol) Suffix(_ Operation, path, model string) string {
 	_, method, _ := geminiPath(path)
-	return (&url.URL{Path: geminiModelsPath + model + ":" + method}).EscapedPath()
+	version, _, _ := strings.Cut(path, "/models/")
+	return (&url.URL{Path: version + "/models/" + model + ":" + method}).EscapedPath()
 }
 
 func (geminiProtocol) ModelsPath(after string) string {

@@ -20,6 +20,8 @@ func TestGeminiPath(t *testing.T) {
 			"deepseek-v4:latest", "/v1beta/models/deepseek-v4:latest:countTokens"},
 		{"/v1beta/models/m:generateContent", "m", false,
 			"odd name?#%", "/v1beta/models/odd%20name%3F%23%25:generateContent"},
+		{"/v1/models/a/models/b:streamGenerateContent", "a/models/b", true,
+			"google/gemini-4-carbon", "/v1/models/google/gemini-4-carbon:streamGenerateContent"},
 	}
 	for _, tt := range tests {
 		model, err := p.Model(tt.path, []byte(`{"model":"models/ignored","contents":[]}`), "application/json")

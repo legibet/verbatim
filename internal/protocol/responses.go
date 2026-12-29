@@ -72,7 +72,7 @@ func observeResponses(st *usageState, _ string, obj gjson.Result) {
 			st.id = id.Str
 		}
 		switch typ {
-		case "response.completed", "response.incomplete", "response.failed":
+		case "response.completed", "response.incomplete", "response.failed", "response.cancelled":
 			st.set(resp.Get("usage"), normalize)
 		}
 	}

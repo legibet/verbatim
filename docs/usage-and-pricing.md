@@ -24,7 +24,7 @@ Each WebSocket `response.create`, including a `generate: false` warmup, gets its
 The tee ([forwarding.md](forwarding.md#the-response)) keeps the last usage object it sees in the committed response. In streams it comes from:
 
 - `chat`: the last chunk with a non-null `usage` (it may have `choices: []` and precede `[DONE]`).
-- `responses`: the terminal event (`response.completed`, `response.incomplete`, or `response.failed`).
+- `responses`: the terminal event (`response.completed`, `response.incomplete`, `response.failed`, or `response.cancelled`).
 - `anthropic`: `message_start` merged with `message_delta`; delta values are cumulative, so later ones replace earlier ones, and a field a delta omits or sends as null keeps its earlier value, as in the Anthropic SDK. `usage_json` is merged the same way, by top-level field, so a nested object such as `cache_creation` is replaced whole.
 - `images`: `image_generation.completed` or `image_edit.completed`.
 - `gemini`: the last chunk's `usageMetadata`; every chunk reports the usage so far. A stream requested without `alt=sse` arrives as one JSON array and is read the same way.

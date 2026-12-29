@@ -149,4 +149,7 @@ routes:
 	if res := g.post(t, "/v1beta/models/client-a/m:generateContent", geminiBody); res.status != 200 || up.last().path != "/v1beta/models/preview/a/m:generateContent" {
 		t.Errorf("plain model: got %d, upstream path %s", res.status, up.last().path)
 	}
+	if res := g.post(t, "/v1/models/client-a/m:generateContent", geminiBody); res.status != 200 || up.last().path != "/v1/models/preview/a/m:generateContent" {
+		t.Errorf("v1 path: got %d, upstream path %s", res.status, up.last().path)
+	}
 }
