@@ -628,6 +628,60 @@ routes:
 	}
 }
 
+// An error event without stream_id ends the only lane in flight, and is only
+// forwarded while several are.
+func TestResponsesWebSocketErrorWithoutStreamID(t *testing.T) {
+	const (
+		create1  = `{"type":"response.create","stream_id":"s1","model":"m"}`
+		created1 = `{"type":"response.created","stream_id":"s1","response":{"id":"resp_1"}}`
+		create2  = `{"type":"response.create","stream_id":"s2","model":"m"}`
+		created2 = `{"type":"response.created","stream_id":"s2","response":{"id":"resp_2"}}`
+		done2    = `{"type":"response.completed","stream_id":"s2","response":{"id":"resp_2"}}`
+		err500   = `{"type":"error","status":500,"error":{"code":"server_error","message":"upstream failed"}}`
+	)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("upstream accept: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+		if expectWebSocketFrame(t, ctx, conn, create1) && writeWebSocketFrame(t, ctx, conn, created1) &&
+			expectWebSocketFrame(t, ctx, conn, create2) && writeWebSocketFrame(t, ctx, conn, created2) &&
+			writeWebSocketFrame(t, ctx, conn, err500) && writeWebSocketFrame(t, ctx, conn, done2) &&
+			writeWebSocketFrame(t, ctx, conn, err500) {
+			_, _, _ = conn.Read(ctx)
+		}
+	})
+	g := newGateway(t, "providers:\n"+websocketProvider("a", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	conn, firstID := dialResponsesWebSocket(t, ctx, g, "", nil)
+	expectSocketCreate(t, ctx, conn, create1, created1)
+	expectSocketCreate(t, ctx, conn, create2, created2)
+	for _, event := range []string{err500, done2, err500} {
+		if !expectWebSocketFrame(t, ctx, conn, event) {
+			t.FailNow()
+		}
+	}
+	if got := g.h.inflight.Load(); got != 0 {
+		t.Errorf("inflight = %d, want 0", got)
+	}
+	for _, row := range waitWebSocketRows(t, g, 2) {
+		status, outcome := http.StatusOK, outcomeCompleted
+		if row.RequestID == firstID {
+			status, outcome = http.StatusInternalServerError, outcomeErrorEvent
+		}
+		if row.Status != status || row.Outcome != outcome {
+			t.Errorf("row %s = %d %s, want %d %s", row.RequestID, row.Status, row.Outcome, status, outcome)
+		}
+	}
+}
+
 // echoSocket is an upstream that answers every create with one event whose
 // response id names the upstream and the model it was sent: an error for the
 // models "fail" and "failed", only response.created for "hold", otherwise a

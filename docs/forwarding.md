@@ -56,7 +56,7 @@ Each `response.create`, including a `generate: false` warmup, gets its target's 
 
 After the upgrade, gateway request errors use Responses events such as `{"type":"error","status":404,"error":{"type":"verbatim_error","code":"no_route","message":"..."}}`. The event includes the message's `stream_id` when available.
 
-An idle socket takes no `max_inflight` slot. Reading and forwarding a client message takes one slot, and a forwarded create keeps it until the upstream sends its terminal event or the socket closes. At capacity, text control messages up to 8 KiB can still reach an active turn. Other messages receive `too_many_inflight`. Client messages are bounded by `max_body_bytes` and upstream messages by the larger of that limit and 32 MiB.
+An idle socket takes no `max_inflight` slot. Reading and forwarding a client message takes one slot, and a forwarded create keeps it until the upstream sends its terminal event or the socket closes. An upstream `error` event without a `stream_id` counts as the terminal event when only one stream is in flight; otherwise it is only forwarded. At capacity, text control messages up to 8 KiB can still reach an active turn. Other messages receive `too_many_inflight`. Client messages are bounded by `max_body_bytes` and upstream messages by the larger of that limit and 32 MiB.
 
 On an idle socket, the endpoint's `header_timeout` bounds both the upstream handshake and the wait for the first turn event (separate budgets, not extended by non-turn frames). `idle_timeout` limits each write in either direction and upstream silence while a committed response is in flight, or while a busy socket waits on another turn; WebSocket protocol pings do not reset it. A socket waiting between turns has no gateway idle deadline.
 
