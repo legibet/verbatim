@@ -670,7 +670,8 @@ func (x *exchange) commit(resp *http.Response, c route.Candidate) {
 	h := x.h
 	x.writeHead(resp.StatusCode, resp.Header, resp.Trailer)
 	ok2xx := resp.StatusCode/100 == 2
-	tee := newUsageTee(x.proto.NewUsageParser(x.op, eventStream(resp.Header, x.row.Stream)), resp.Header)
+	tee := newUsageTee(x.r.Context(), x.proto.NewUsageParser(x.op, eventStream(resp.Header, x.row.Stream)), resp.Header)
+	defer tee.abort()
 	// A Responses client may send its next turn the moment it has read this
 	// one, so the owner is recorded before the bytes revealing the id reach it.
 	needOwner := ok2xx && x.proto.ID() == protocol.Responses && x.op == protocol.Create
@@ -734,7 +735,11 @@ func (x *exchange) commit(resp *http.Response, c route.Candidate) {
 			break
 		}
 	}
-	tee.close()
+	if x.row.Outcome == outcomeCompleted {
+		tee.close()
+	} else {
+		tee.abort()
+	}
 	if needOwner {
 		// A decoder may hold the end of a body, and with it the id of a
 		// non-streamed response, until its input has ended.

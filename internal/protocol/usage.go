@@ -95,9 +95,14 @@ type streamParser struct {
 }
 
 func (p *streamParser) Write(b []byte) {
+	if p.sse.done {
+		return
+	}
 	p.buf = p.elider.filter(p.buf[:0], b)
 	p.sse.write(p.buf, p.event)
 }
+
+func (p *streamParser) Done() bool { return p.sse.done }
 
 func (p *streamParser) event(name string, data []byte) {
 	if gjson.ValidBytes(data) {
@@ -137,6 +142,8 @@ func (p *bodyParser) state() *usageState {
 	}
 	return p.st
 }
+
+func (p *bodyParser) Done() bool { return p.overflow }
 
 func (p *bodyParser) Usage() (Usage, bool) { st := p.state(); return st.usage, st.ok }
 func (p *bodyParser) ResponseID() string   { return p.state().id }

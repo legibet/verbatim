@@ -387,7 +387,14 @@ func TestStreamBounds(t *testing.T) {
 
 	for _, n := range []int{0, 7, 4096} {
 		p := Lookup(Chat).NewUsageParser(Create, true)
-		feed(p, small+wide+long+after+done+late, n)
+		feed(p, small+wide+long+after, n)
+		if p.Done() {
+			t.Errorf("chunk %d: Done() = true before [DONE]", n)
+		}
+		feed(p, done+late, n)
+		if !p.Done() {
+			t.Errorf("chunk %d: Done() = false after [DONE]", n)
+		}
 		u, ok := p.Usage()
 		if !ok || show(u) != "in=5 cr=- cw=- cw1h=- out=5 rs=-" {
 			t.Errorf("chunk %d: usage = %s (ok %v); want the long-string event's, not the wide one's", n, show(u), ok)
@@ -553,6 +560,9 @@ func TestBodyBounds(t *testing.T) {
 	// A body far over the limit in one string, as an image response is.
 	p := Lookup(Chat).NewUsageParser(Create, false)
 	feed(p, `{"id":"big","b64_json":"`+strings.Repeat("x", 2*maxBodyBytes)+`"`+usage, 1<<16)
+	if p.Done() {
+		t.Error("Done() = true for body whose long string was elided")
+	}
 	if u, ok := p.Usage(); !ok || show(u) != "in=1 cr=- cw=- cw1h=- out=1 rs=-" || p.ResponseID() != "big" {
 		t.Errorf("usage from a body with a long string: %s (ok %v)", show(u), ok)
 	}
@@ -563,6 +573,9 @@ func TestBodyBounds(t *testing.T) {
 	// A body over the limit in many small values.
 	p = Lookup(Chat).NewUsageParser(Create, false)
 	feed(p, `{"id":"wide","pad":[`+strings.Repeat("0,", maxBodyBytes/2)+`0]`+usage, 1<<16)
+	if !p.Done() {
+		t.Error("Done() = false after body overflowed maxBodyBytes")
+	}
 	if u, ok := p.Usage(); ok {
 		t.Errorf("usage from a body over the limit: %s", show(u))
 	}
@@ -572,6 +585,9 @@ func TestBodyBounds(t *testing.T) {
 
 	p = Lookup(Chat).NewUsageParser(Create, false)
 	feed(p, `{"id":"cut"`+usage[:20], 0)
+	if p.Done() {
+		t.Error("Done() = true for truncated body under limit")
+	}
 	if u, ok := p.Usage(); ok || p.ResponseID() != "" {
 		t.Errorf("usage from a truncated body: %s", show(u))
 	}

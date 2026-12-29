@@ -51,6 +51,10 @@ type Usage struct {
 // result empty, it never affects forwarding.
 type UsageParser interface {
 	Write(p []byte)
+	// Done reports whether further bytes cannot change the parser's result
+	// (e.g., a non-streamed body overflowed maxBodyBytes or an SSE stream
+	// saw [DONE]).
+	Done() bool
 	// Usage returns the last usage object seen, normalized; ok is false when
 	// none was seen.
 	Usage() (u Usage, ok bool)

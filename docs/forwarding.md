@@ -95,7 +95,7 @@ Status, headers (except hop-by-hop), trailers, and body are copied unchanged. Th
 
 **The usage tee** observes the body for the log: usage, and the response id that Responses ownership needs. It never modifies what the client receives, and its parse failures never affect forwarding. Its rules:
 
-- It decompresses its own copy for `gzip`, `deflate`, `br`, and `zstd`. All four occur in practice: Node's fetch advertises them and DeepSeek streams in `zstd`. Other or stacked encodings yield null usage.
+- It decompresses its own copy for `gzip`, `deflate`, `br`, and `zstd`. All four occur in practice: Node's fetch advertises them and DeepSeek streams in `zstd`. Other or stacked encodings yield null usage. Decompression stops at 64 MiB of decompressed output or a 100:1 expansion ratio (enforced once more than 1 MiB has been decompressed), logging a warning and yielding null usage while forwarding continues unchanged. Decoding also stops immediately when the parser needs no more bytes (a non-streamed body overflows 8 MiB or an SSE stream reaches `[DONE]`), or when the request is cancelled or hits `idle_timeout`.
 - It parses server-sent events when the response is `text/event-stream`, one JSON document otherwise, and follows the request's `stream` flag when there is no `Content-Type` (some relays answer a stream request with one JSON body).
 - It blanks every JSON string longer than 4 KiB in its copy, so image payloads are parsed in bounded memory. A non-streamed body still above 8 MiB yields null usage; a single event above 1 MiB is skipped.
 
