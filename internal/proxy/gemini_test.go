@@ -149,4 +149,59 @@ routes:
 	if res := g.post(t, "/v1beta/models/client-a/m:generateContent", geminiBody); res.status != 200 || up.last().path != "/v1beta/models/preview/a/m:generateContent" {
 		t.Errorf("plain model: got %d, upstream path %s", res.status, up.last().path)
 	}
+	if res := g.post(t, "/v1/models/client-../m:generateContent", geminiBody); res.status != 502 || up.count() != 1 {
+		t.Errorf("v1 dot segment: got %d %s, upstream requests %d", res.status, res.body, up.count())
+	}
+	if res := g.post(t, "/v1/models/client-a/m:generateContent", geminiBody); res.status != 200 || up.last().path != "/v1/models/preview/a/m:generateContent" {
+		t.Errorf("v1 plain model: got %d, upstream path %s", res.status, up.last().path)
+	}
+}
+
+// Stable GA /v1/models/ paths preserve the /v1/models/ prefix upstream for
+// generateContent, streamGenerateContent, and countTokens, and return Gemini
+// errors when unrouted.
+func TestGeminiV1Forwarding(t *testing.T) {
+	up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ":countTokens") {
+			io.WriteString(w, `{"totalTokens":8}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, geminiEvents)
+	})
+	g := newGateway(t, "providers:\n"+prov("google", "gemini", up.URL+"/base")+`
+routes:
+  - model: gemini-4-*
+    targets: [{provider: google, model: "ga/gemini-4-*"}]
+`)
+
+	res := g.post(t, "/v1/models/gemini-4-carbon:streamGenerateContent?alt=sse&key=client", geminiBody)
+	if res.status != 200 || res.body != geminiEvents {
+		t.Fatalf("stream: got %d %q", res.status, res.body)
+	}
+	if sent := up.last(); sent.path != "/base/v1/models/ga/gemini-4-carbon:streamGenerateContent" || sent.query != "alt=sse" {
+		t.Errorf("stream upstream URL = %s?%s", sent.path, sent.query)
+	}
+
+	res = g.post(t, "/v1/models/gemini-4-carbon:countTokens",
+		`{"generateContentRequest":{"model":"models/gemini-4-carbon","contents":[{"parts":[{"text":"hi"}]}]}}`)
+	if res.status != 200 || res.body != `{"totalTokens":8}` {
+		t.Fatalf("countTokens: got %d %q", res.status, res.body)
+	}
+	if sent := up.last(); sent.path != "/base/v1/models/ga/gemini-4-carbon:countTokens" ||
+		sent.body != `{"generateContentRequest":{"model":"models/ga/gemini-4-carbon","contents":[{"parts":[{"text":"hi"}]}]}}` {
+		t.Errorf("countTokens upstream got %s %s", sent.path, sent.body)
+	}
+
+	res = g.post(t, "/v1/models/claude-x:generateContent", geminiBody)
+	if res.status != 404 || res.header.Get("X-Verbatim-Error") != "no_route" ||
+		gjson.Get(res.body, "error.code").Int() != 404 || gjson.Get(res.body, "error.status").Str != "NOT_FOUND" {
+		t.Errorf("v1 no route: got %d %v %s", res.status, res.header, res.body)
+	}
+	if res := g.post(t, "/v1/models/gemini-4-carbon:embedContent", `{}`); res.status != 404 || res.header.Get("X-Verbatim-Error") != "" {
+		t.Errorf("v1 unserved method: got %d %v", res.status, res.header)
+	}
+	if res := g.post(t, "/v1/models/:generateContent", geminiBody); res.status != 404 || res.header.Get("X-Verbatim-Error") != "" {
+		t.Errorf("v1 empty model: got %d %v", res.status, res.header)
+	}
 }

@@ -13,25 +13,32 @@ import (
 )
 
 // geminiProtocol is the Gemini API's generateContent family. Its paths name
-// the model and the method, /v1beta/models/{model}:{method}, and a request
-// streams when its method is streamGenerateContent; the body carries neither.
-// Body fields are read in the camelCase spelling the SDKs send.
+// the model and the method, /v1/models/{model}:{method} or
+// /v1beta/models/{model}:{method}, and a request streams when its method is
+// streamGenerateContent; the body carries neither. Body fields are read in
+// the camelCase spelling the SDKs send.
 type geminiProtocol struct{}
 
-const geminiModelsPath = "/v1beta/models/"
+var geminiModelsPrefixes = [...]string{"/v1beta/models/", "/v1/models/"}
 
-// geminiPath splits a request path into its model and method. The method
-// follows the last colon, since a model name may hold one itself.
-func geminiPath(path string) (model, method string, ok bool) {
-	rest, ok := strings.CutPrefix(path, geminiModelsPath)
+// geminiPath splits a request path into its version prefix, model, and method.
+// The method follows the last colon, since a model name may hold one itself.
+func geminiPath(path string) (prefix, model, method string, ok bool) {
+	var rest string
+	for _, p := range geminiModelsPrefixes {
+		if r, matched := strings.CutPrefix(path, p); matched {
+			prefix, rest, ok = p, r, true
+			break
+		}
+	}
 	if !ok {
-		return "", "", false
+		return "", "", "", false
 	}
 	model, method, ok = strings.CutLast(rest, ":")
 	if !ok || !geminiModelOK(model) {
-		return "", "", false
+		return "", "", "", false
 	}
-	return model, method, true
+	return prefix, model, method, true
 }
 
 // geminiModelOK reports whether a model name can go into a request path: an
@@ -51,7 +58,7 @@ func (geminiProtocol) Match(method, path string) (Operation, bool) {
 	if method != http.MethodPost {
 		return "", false
 	}
-	switch _, m, _ := geminiPath(path); m {
+	switch _, _, m, _ := geminiPath(path); m {
 	case "generateContent", "streamGenerateContent":
 		return Create, true
 	case "countTokens":
@@ -62,8 +69,8 @@ func (geminiProtocol) Match(method, path string) (Operation, bool) {
 
 // Suffix is the client's path with the upstream model in place of its own.
 func (geminiProtocol) Suffix(_ Operation, path, model string) string {
-	_, method, _ := geminiPath(path)
-	return (&url.URL{Path: geminiModelsPath + model + ":" + method}).EscapedPath()
+	prefix, _, method, _ := geminiPath(path)
+	return (&url.URL{Path: prefix + model + ":" + method}).EscapedPath()
 }
 
 func (geminiProtocol) ModelsPath(after string) string {
@@ -75,7 +82,7 @@ func (geminiProtocol) ModelsPath(after string) string {
 }
 
 func (geminiProtocol) Model(path string, _ []byte, _ string) (string, error) {
-	model, _, ok := geminiPath(path)
+	_, model, _, ok := geminiPath(path)
 	if !ok {
 		return "", errors.New("request path names no model")
 	}
@@ -104,7 +111,7 @@ func (geminiProtocol) SetModel(body []byte, _, model string) ([]byte, error) {
 }
 
 func (geminiProtocol) Stream(path string, _ []byte, _ string) bool {
-	_, method, _ := geminiPath(path)
+	_, _, method, _ := geminiPath(path)
 	return method == "streamGenerateContent"
 }
 

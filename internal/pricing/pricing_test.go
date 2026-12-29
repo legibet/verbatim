@@ -49,11 +49,13 @@ func TestLoadProviderFiles(t *testing.T) {
 		t.Fatal("model with null cost was loaded")
 	}
 	_, p, ok := tab.Lookup("claude-opus-5-5", "")
-	if !ok || p.Source != "anthropic" || p.Input != 4 || *p.CacheWrite1hMultiple != 2 {
+	if !ok || p.Source != "anthropic" || p.Input != 4 || *p.CacheWrite1hMultiple != 2 || p.CacheWrite12hMultiple != nil {
 		t.Fatalf("claude-opus-5-5 = %+v", p)
 	}
 	_, p, _ = tab.Lookup("gpt-5.5", "")
-	if p.Source != "openai" || p.CacheWrite != nil || p.CacheWrite1hMultiple != nil || len(p.Tiers) != 1 || p.Tiers[0].Size != 272000 {
+	if p.Source != "openai" || p.CacheWrite != nil || p.CacheWrite1hMultiple != nil ||
+		p.CacheWrite12hMultiple == nil || *p.CacheWrite12hMultiple != 2.5 ||
+		len(p.Tiers) != 1 || p.Tiers[0].Size != 272000 {
 		t.Fatalf("gpt-5.5 = %+v", p)
 	}
 }
@@ -320,7 +322,7 @@ type m = map[string]any
 
 func TestLoadMergeAndWarnings(t *testing.T) {
 	dir := t.TempDir()
-	writeJSON(t, filepath.Join(dir, "a.json"), m{"id": "prov-a", "billing": m{"cacheWrite1h": 2}, "models": m{
+	writeJSON(t, filepath.Join(dir, "a.json"), m{"id": "prov-a", "billing": m{"cacheWrite1h": 2, "cacheWrite12h": 2.5}, "models": m{
 		"shared":  m{"cost": m{"input": 1, "output": 2}},
 		"yuan":    m{"cost": m{"input": 1, "output": 2, "currency": "CNY"}},
 		"only-a":  m{"cost": m{"input": 3, "output": 4, "cache_write": 3.75}},
@@ -347,7 +349,7 @@ func TestLoadMergeAndWarnings(t *testing.T) {
 		t.Fatal("non-USD model loaded")
 	}
 
-	// Overrides replace the whole cost, keep the source's 1h multiple, and may add models.
+	// Overrides replace the whole cost, keep the source's cache write multiples, and may add models.
 	ov := filepath.Join(dir, "overrides.json")
 	writeJSON(t, ov, m{"models": m{
 		"only-a": m{"cost": m{"input": 30, "output": 40}},
@@ -358,11 +360,33 @@ func TestLoadMergeAndWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, p, _ := tab.Lookup("only-a", "")
-	if p.Input != 30 || p.CacheWrite != nil || p.Source != "overrides" || p.CacheWrite1hMultiple == nil || *p.CacheWrite1hMultiple != 2 {
+	if p.Input != 30 || p.CacheWrite != nil || p.Source != "overrides" ||
+		p.CacheWrite1hMultiple == nil || *p.CacheWrite1hMultiple != 2 ||
+		p.CacheWrite12hMultiple == nil || *p.CacheWrite12hMultiple != 2.5 {
 		t.Fatalf("override = %+v", p)
 	}
-	if _, p, ok := tab.Lookup("local", ""); !ok || p.CacheWrite1hMultiple != nil {
+	if _, p, ok := tab.Lookup("local", ""); !ok || p.CacheWrite1hMultiple != nil || p.CacheWrite12hMultiple != nil {
 		t.Fatalf("added model = %+v, %v", p, ok)
+	}
+
+	// An overrides file declaring billing.cacheWrite12h overrides that multiple
+	// while still inheriting billing.cacheWrite1h from the source.
+	writeJSON(t, ov, m{"billing": m{"cacheWrite12h": 3.0}, "models": m{
+		"only-a": m{"cost": m{"input": 30, "output": 40}},
+		"local":  m{"cost": m{"input": 0, "output": 0}},
+	}})
+	tab, _, err = Load(dir, sources, ov, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, p, _ = tab.Lookup("only-a", "")
+	if p.CacheWrite1hMultiple == nil || *p.CacheWrite1hMultiple != 2 ||
+		p.CacheWrite12hMultiple == nil || *p.CacheWrite12hMultiple != 3.0 {
+		t.Fatalf("override with billing.cacheWrite12h = %+v", p)
+	}
+	if _, p, ok := tab.Lookup("local", ""); !ok || p.CacheWrite1hMultiple != nil ||
+		p.CacheWrite12hMultiple == nil || *p.CacheWrite12hMultiple != 3.0 {
+		t.Fatalf("added model with billing.cacheWrite12h = %+v, %v", p, ok)
 	}
 
 	// A source that was never synced is a warning, not an error.

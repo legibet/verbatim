@@ -44,7 +44,7 @@ server:
 #                    (the OpenAI SDK base URL already ends in /v1)
 #   images:          /images/generations, /images/edits, /models
 #   anthropic:       /v1/messages, /v1/messages/count_tokens, /v1/models
-#   gemini:          /v1beta/models/{model}:{method}, /v1beta/models
+#   gemini:          /v1/models/{model}:{method}, /v1beta/models/{model}:{method}, /v1beta/models
 #                    (the google-genai SDK base URL has no version)
 #
 # Circuit breakers and model lists are kept per endpoint: one protocol of a

@@ -1,6 +1,7 @@
 {
   "id": "openai",
   "name": "OpenAI",
+  "billing": {"cacheWrite12h": 2.5},
   "models": {
     "gpt-4": {
       "name": "GPT-4",

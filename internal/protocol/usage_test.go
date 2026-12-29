@@ -98,6 +98,14 @@ data: {"type":"response.failed","sequence_number":1,"response":{"id":"resp_faile
 
 `
 
+const responsesCancelledStream = `event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_cancel1","object":"response","status":"in_progress","usage":null}}
+
+event: response.cancelled
+data: {"type":"response.cancelled","sequence_number":1,"response":{"id":"resp_cancel1","object":"response","status":"cancelled","usage":{"input_tokens":1200,"input_tokens_details":{"cached_tokens":1000},"output_tokens":45,"output_tokens_details":{"reasoning_tokens":20},"total_tokens":1245}}}
+
+`
+
 const responsesErrorEvent = `event: response.created
 data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_err2","object":"response","status":"in_progress","usage":null}}
 
@@ -276,6 +284,14 @@ func TestStreamUsage(t *testing.T) {
 			want:    "in=900 cr=- cw=- cw1h=- out=0 rs=-",
 			respID:  "resp_failed1",
 			errorEv: true,
+		},
+		{
+			name:   "responses cancelled",
+			id:     Responses,
+			stream: responsesCancelledStream,
+			want:   "in=200 cr=1000 cw=- cw1h=- out=45 rs=20",
+			raw:    `{"input_tokens":1200,"input_tokens_details":{"cached_tokens":1000},"output_tokens":45,"output_tokens_details":{"reasoning_tokens":20},"total_tokens":1245}`,
+			respID: "resp_cancel1",
 		},
 		{
 			name:    "responses error event",
@@ -623,5 +639,23 @@ func TestUsageNonNumbers(t *testing.T) {
 	u, ok := p.Usage()
 	if !ok || show(u) != "in=- cr=4 cw=- cw1h=- out=- rs=-" {
 		t.Errorf("usage = %s (ok %v)", show(u), ok)
+	}
+}
+
+func TestReadResponsesEventCancelled(t *testing.T) {
+	const rawUsage = `{"input_tokens":1200,"input_tokens_details":{"cached_tokens":1000},"output_tokens":45,"output_tokens_details":{"reasoning_tokens":20},"total_tokens":1245}`
+	data := []byte(`{"type":"response.cancelled","stream_id":"stream_1","response":{"id":"resp_cancel1","status":"cancelled","usage":` + rawUsage + `}}`)
+	ev := ReadResponsesEvent(data)
+	if !ev.Terminal || ev.Failed {
+		t.Fatalf("Terminal=%v Failed=%v; want Terminal=true Failed=false", ev.Terminal, ev.Failed)
+	}
+	if ev.ResponseID != "resp_cancel1" || ev.StreamID != "stream_1" {
+		t.Fatalf("ResponseID=%q StreamID=%q; want resp_cancel1, stream_1", ev.ResponseID, ev.StreamID)
+	}
+	if got := show(ev.Usage); got != "in=200 cr=1000 cw=- cw1h=- out=45 rs=20" {
+		t.Fatalf("usage = %s, want in=200 cr=1000 cw=- cw1h=- out=45 rs=20", got)
+	}
+	if string(ev.Usage.Raw) != rawUsage {
+		t.Fatalf("raw = %s, want %s", ev.Usage.Raw, rawUsage)
 	}
 }
