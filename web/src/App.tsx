@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { Activity, useEffect, useState } from "react"
 import { ArrowLeftRightIcon, BoxIcon, ChartColumnIcon, KeyRoundIcon, ServerIcon, type LucideIcon } from "lucide-react"
 import logo from "@/verbatim.svg"
 import { getKey, setKey, useKeyVersion } from "@/api"
@@ -41,7 +41,7 @@ const NAV: { view: View; label: string; icon: LucideIcon }[] = [
 
 export function App() {
   const route = useRoute()
-  useKeyVersion()
+  const keyVersion = useKeyVersion()
   const forgetKey = getKey() !== null && (
     <button
       type="button"
@@ -79,19 +79,28 @@ export function App() {
           </div>
         </header>
 
-        <main className="min-h-0 flex-1">
-          <div className={cn("mx-auto h-full max-w-[1600px] px-3 sm:px-6", route.view !== "requests" && "hidden")}>
-            <Requests active={route.view === "requests"} openId={route.id} />
-          </div>
-          {route.view !== "requests" && (
-            <div key={route.view} className="h-full overflow-y-auto">
-              <div className="mx-auto max-w-[1600px] px-3 sm:px-6">
-                {route.view === "usage" && <Usage />}
-                {route.view === "models" && <Models />}
-                {route.view === "providers" && <Providers />}
-              </div>
-            </div>
-          )}
+        <main key={keyVersion} className="min-h-0 flex-1">
+          {/* Activity retains the view but stops its effects, including polling, until it is visible again. */}
+          {NAV.map(({ view }) => {
+            const active = route.view === view
+            return (
+              <Activity key={view} mode={active ? "visible" : "hidden"}>
+                <div
+                  className={cn(
+                    "h-full",
+                    view !== "requests" && "overflow-y-auto [scrollbar-gutter:stable] min-[1600px]:[scrollbar-gutter:stable_both-edges]",
+                  )}
+                >
+                  <div className="mx-auto h-full max-w-[1600px] px-3 sm:px-6">
+                    {view === "requests" && <Requests active={active} openId={route.id} />}
+                    {view === "usage" && <Usage active={active} />}
+                    {view === "models" && <Models />}
+                    {view === "providers" && <Providers />}
+                  </div>
+                </div>
+              </Activity>
+            )
+          })}
         </main>
         {forgetKey && <footer className="flex justify-end border-t px-3 md:hidden">{forgetKey}</footer>}
       </div>

@@ -7,7 +7,6 @@ import {
   isRequestsPage,
   parseRouting,
   useApi,
-  useKeyVersion,
   type RequestRow,
 } from "@/api"
 import { Dash, ErrorLine, FilterSelect, Loading, Mark, RangePicker, SearchInput, cacheHit, outputSpeed, requestState } from "@/common"
@@ -67,7 +66,6 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
   const [live, setLive] = useState(false)
   const [arrived, setArrived] = useState<ReadonlySet<number>>(new Set())
   const [reloadTick, setReloadTick] = useState(0)
-  const keyVersion = useKeyVersion()
 
   const config = useApi("config", isConfigView)
   const providerNames = config.data && isObject(config.data.providers) ? Object.keys(config.data.providers).sort() : []
@@ -94,8 +92,8 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
       model: filters.model,
       errors: filters.errors ? "1" : "",
     }),
-    // reloadTick re-evaluates the time range on an explicit refresh.
-    [filters, reloadTick],
+    // Re-evaluate relative time ranges on refresh and when returning to this tab.
+    [filters, reloadTick, active],
   )
   const canLive = !("until" in base)
 
@@ -124,25 +122,14 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
       ctl.abort()
       olderCtl.current?.abort()
     }
-  }, [base, keyVersion])
-
-  // Coming back to this view reloads with a fresh time range, and picks up
-  // provider and route names from a configuration reloaded meanwhile.
-  const wasActive = useRef(active)
-  useEffect(() => {
-    if (active && !wasActive.current) {
-      setReloadTick((n) => n + 1)
-      config.reload()
-    }
-    wasActive.current = active
-  }, [active, config.reload])
+  }, [base])
 
   // Live tail: poll for rows newer than the newest one shown.
   const newest = rows[0]?.id ?? 0
   const newestRef = useRef(newest)
   newestRef.current = newest
   useEffect(() => {
-    if (!live || !active || !canLive || loading || error) return
+    if (!live || !canLive || loading || error) return
     const ctl = new AbortController()
     let timer: number | undefined
     const poll = async () => {
@@ -173,7 +160,7 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
       ctl.abort()
       window.clearTimeout(timer)
     }
-  }, [live, active, canLive, loading, error, base])
+  }, [live, canLive, loading, error, base])
 
   const loadOlder = () => {
     if (nextBefore === null) return

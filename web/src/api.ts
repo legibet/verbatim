@@ -184,8 +184,7 @@ export function safeParse(s: string): unknown {
   }
 }
 
-// API key: kept in localStorage, sent as a bearer token. Views subscribe to
-// key changes so that saving or forgetting a key refetches everything.
+// Saving or forgetting the key remounts the views so no data survives a key change.
 
 const KEY = "verbatim.key"
 let keyVersion = 0
@@ -255,7 +254,6 @@ async function requestJSON<T>(path: string, guard: (v: unknown) => v is T, init:
 export function useApi<T>(path: string, guard: (v: unknown) => v is T, pollMs?: number) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<Error | null>(null)
-  const version = useKeyVersion()
   const guardRef = useRef(guard)
   const [tick, setTick] = useState(0)
   const reload = useCallback(() => setTick((t) => t + 1), [])
@@ -278,7 +276,7 @@ export function useApi<T>(path: string, guard: (v: unknown) => v is T, pollMs?: 
       ctl.abort()
       window.clearTimeout(timer)
     }
-  }, [path, pollMs, version, tick])
+  }, [path, pollMs, tick])
 
   return { data, error, reload }
 }

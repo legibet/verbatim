@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import uPlot from "uplot"
 import "uplot/dist/uPlot.min.css"
 import { isConfigView, isObject, isUsageView, useApi, type Aggregate, type UsageView } from "@/api"
@@ -15,12 +15,13 @@ const GROUPS: { id: GroupBy; label: string }[] = [
   { id: "day", label: "Day" },
 ]
 
-export function Usage() {
+export function Usage({ active }: { active: boolean }) {
   const [range, setRange] = useState<TimeRange>({ id: "7d", from: "", to: "" })
   const [by, setBy] = useState<GroupBy>("model")
   const [protocol, setProtocol] = useState("")
   const [provider, setProvider] = useState("")
-  const params = useMemo(() => rangeParams(range), [range])
+  // Relative ranges start from the current time each time the tab is shown.
+  const params = useMemo(() => rangeParams(range), [range, active])
   const { data, error, reload } = useApi(`usage${query({ ...params, by, protocol, provider })}`, isUsageView)
   const config = useApi("config", isConfigView)
   const providerNames = config.data && isObject(config.data.providers) ? Object.keys(config.data.providers).sort() : []
@@ -296,7 +297,7 @@ function DayChart({
   const amount = (a: Aggregate | undefined) =>
     known && !(a && known(a)) ? <Dash /> : <span className="text-foreground">{fmt(a ? value(a) : 0)}</span>
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const node = el.current
     if (!node) return
     const css = getComputedStyle(document.documentElement)
