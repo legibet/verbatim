@@ -17,7 +17,9 @@ When `server.api_key` is set, the UI asks for it once and sends it as a bearer t
 
 ## Style
 
-An operations tool: restrained but finished, not a product dashboard and not a bare admin template. Deliberate typography and consistent spacing; dense tables with tabular monospace numerals and right-aligned numbers; status and outcome shown as small colored marks with text; a neutral palette with color reserved for state (ok, failover, error, open breaker); light and dark following the system; no hero sections or decoration. Details open in place (a drawer or expanded row), not on separate pages.
+The UI follows the system light or dark theme. Backgrounds, text, rules, and charts use black, white, and neutral grays. Color is reserved for state, such as failover, an open breaker, or a moved pin. Status dots sit beside the status code or label.
+
+Dense tables use right-aligned, monospaced numbers. On narrow screens, tables scroll horizontally and the Requests toolbar groups secondary filters under **Filters**, with a count of active filters. Time, client model, and status come first so they stay in view as long as possible. Details open in a drawer or an expanded row.
 
 ## Views
 

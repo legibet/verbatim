@@ -16,6 +16,7 @@ import { CopyButton, Dash, ErrorLine, Mark, cacheHit, outputSpeed, pinTone, requ
 import { Badge } from "@/components/ui/badge"
 import { SheetTitle } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
+import { DetailTable } from "@/components/ui/table"
 import { fmtDateTime, fmtDuration, fmtInt, fmtPct, fmtPrice } from "@/format"
 import { cn } from "@/lib/utils"
 
@@ -30,7 +31,7 @@ export function RequestDetail({ id }: { id: number }) {
     )
   if (!r || r.id !== id)
     return (
-      <div className="space-y-3 px-6 pt-6">
+      <div className="space-y-3 px-6 pt-6 [&>*]:max-w-full">
         <SheetTitle className="sr-only">Request {id}</SheetTitle>
         <Skeleton className="h-4 w-40" />
         <Skeleton className="h-6 w-72" />
@@ -45,10 +46,10 @@ export function RequestDetail({ id }: { id: number }) {
   const attempts = parseAttempts(r.attempt_log)
 
   return (
-    <div className="flex h-full flex-col">
-      <header className="shrink-0 border-b px-6 pt-5 pb-4">
-        <div className="flex items-center gap-3 pr-10 text-muted-foreground">
-          <Mark tone={state.tone} className="text-foreground">
+    <div className="flex h-full flex-col wrap-anywhere">
+      <header className="max-h-[45dvh] shrink-0 overflow-y-auto border-b bg-surface px-4 pt-5 pb-4 sm:px-6">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pr-10 text-muted-foreground">
+          <Mark tone={state.tone} className="whitespace-normal text-foreground">
             <span className="num font-medium">{r.status}</span>
             <span className="text-muted-foreground">
               {r.outcome.replaceAll("_", " ")}
@@ -60,7 +61,7 @@ export function RequestDetail({ id }: { id: number }) {
             {r.stream && " · stream"}
           </span>
         </div>
-        <SheetTitle className="mt-2 text-[17px] leading-snug font-semibold tracking-[-0.012em]">
+        <SheetTitle className="mt-2 text-[18px] leading-snug font-semibold tracking-[-0.012em]">
           {r.client_model || "(no model)"}
           {r.provider && (
             <span className="font-normal text-muted-foreground">
@@ -71,7 +72,7 @@ export function RequestDetail({ id }: { id: number }) {
           )}
         </SheetTitle>
         <div className="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
-          <span className="inline-flex items-center gap-0.5">
+          <span className="inline-flex min-w-0 items-center gap-0.5">
             <span className="num text-foreground">{r.request_id}</span>
             <CopyButton text={r.request_id} label="Copy request ID" />
           </span>
@@ -79,9 +80,8 @@ export function RequestDetail({ id }: { id: number }) {
         </div>
       </header>
 
-      <div className="min-h-0 flex-1 space-y-7 overflow-y-auto overscroll-contain px-6 pt-5 pb-10">
-        <dl className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-x-6 gap-y-3">
-          <Fact label="Upstream request ID">{r.upstream_request_id ?? <Dash />}</Fact>
+      <div className="min-h-0 flex-1 space-y-6 overflow-y-auto overscroll-contain px-4 pt-5 pb-10 sm:px-6">
+        <dl className="grid grid-cols-2 gap-4 border-b pb-5 min-[540px]:grid-cols-3">
           <Fact label="Route">{r.route ?? <Dash />}</Fact>
           <Fact label="Attempts">
             <span className={cn(r.attempts > 1 && "text-warn-ink")}>{r.attempts}</span>
@@ -95,6 +95,7 @@ export function RequestDetail({ id }: { id: number }) {
           <Fact label="Affinity key">
             {r.affinity_key ? <span title={r.affinity_key}>{r.affinity_key.slice(0, 12)}</span> : <Dash />}
           </Fact>
+          <Fact label="Upstream request ID" wide>{r.upstream_request_id ?? <Dash />}</Fact>
         </dl>
 
         {r.error && (
@@ -114,9 +115,9 @@ export function RequestDetail({ id }: { id: number }) {
             <ol className="divide-y divide-rule rounded-lg border">
               {attempts.map((a, i) => (
                 <li key={i} className="px-3.5 py-2.5">
-                  <div className="flex items-baseline gap-3">
+                  <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                     <span className="num w-4 shrink-0 text-faint">{i + 1}</span>
-                    <span className="min-w-0 flex-1">
+                    <span className="min-w-28 flex-1">
                       {a.provider}
                       <span className="text-muted-foreground"> / {a.upstream_model}</span>
                     </span>
@@ -146,20 +147,20 @@ export function RequestDetail({ id }: { id: number }) {
 function Section({ title, aside, children }: { title: string; aside?: string; children: ReactNode }) {
   return (
     <section>
-      <h3 className="mb-2.5 flex items-baseline gap-2 text-[13px] font-semibold">
+      <h3 className="mb-2.5 flex items-baseline gap-2 text-[15px] font-semibold tracking-tight">
         {title}
-        {aside && <span className="text-[12px] font-normal text-muted-foreground">{aside}</span>}
+        {aside && <span className="text-xs font-normal tracking-normal text-muted-foreground">{aside}</span>}
       </h3>
       {children}
     </section>
   )
 }
 
-function Fact({ label, children }: { label: string; children: ReactNode }) {
+function Fact({ label, children, wide }: { label: string; children: ReactNode; wide?: boolean }) {
   return (
-    <div className="min-w-0">
-      <dt className="text-[11.5px] text-muted-foreground">{label}</dt>
-      <dd className="num mt-0.5 truncate">{children}</dd>
+    <div className={cn("min-w-0", wide && "col-span-full")}>
+      <dt className="text-xs text-muted-foreground">{label}</dt>
+      <dd className="num mt-0.5">{children}</dd>
     </div>
   )
 }
@@ -217,7 +218,7 @@ function RoutingView({ r, routing, attempts }: { r: RequestRow; routing: Routing
       return <Mark tone="warn">failed {a.error ? "(no response)" : a.status}</Mark>
     }
     if (routing.skipped_open.includes(l.provider)) return <Mark tone="err">skipped, breaker open</Mark>
-    return <span className="text-faint">not tried</span>
+    return <span className="text-muted-foreground">not tried</span>
   }
 
   const pin = routing.pin
@@ -263,11 +264,11 @@ function RoutingView({ r, routing, attempts }: { r: RequestRow; routing: Routing
         )}
       </dl>
       {lines.length > 0 && (
-        <table className="w-full border-separate border-spacing-0 overflow-hidden rounded-lg border text-[12.5px] [&_td]:h-8 [&_td]:border-t [&_td]:border-rule [&_td]:px-3 [&_th]:h-7 [&_th]:bg-surface [&_th]:px-3 [&_th]:text-left [&_th]:text-[11.5px] [&_th]:font-medium [&_th]:text-muted-foreground">
+        <DetailTable className="text-left">
           <thead>
             <tr>
               <th className="w-8">#</th>
-              <th>Provider / upstream model</th>
+              <th className="min-w-44">Provider / upstream model</th>
               <th className="text-right!">Priority</th>
               <th className="text-right!">Weight</th>
               <th>Result</th>
@@ -287,7 +288,7 @@ function RoutingView({ r, routing, attempts }: { r: RequestRow; routing: Routing
               </tr>
             ))}
           </tbody>
-        </table>
+        </DetailTable>
       )}
     </div>
   )
@@ -327,7 +328,7 @@ function CostView({ r, prices }: { r: RequestRow; prices: Prices | null }) {
   const lines = prices.image_input != null || prices.image_output != null ? imageLines(r, prices) : tokenLines(r, prices)
   return (
     <div className="space-y-2">
-      <table className="w-full border-separate border-spacing-0 overflow-hidden rounded-lg border text-[12.5px] [&_td]:h-8 [&_td]:border-t [&_td]:border-rule [&_td]:px-3 [&_th]:h-7 [&_th]:bg-surface [&_th]:px-3 [&_th]:text-right [&_th]:text-[11.5px] [&_th]:font-medium [&_th]:text-muted-foreground">
+      <DetailTable className="[&_th]:text-right">
         <thead>
           <tr>
             <th className="text-left!">Column</th>
@@ -357,7 +358,7 @@ function CostView({ r, prices }: { r: RequestRow; prices: Prices | null }) {
             <td className="num border-border! text-right">{usd(r.cost_usd)}</td>
           </tr>
         </tbody>
-      </table>
+      </DetailTable>
       <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground">
         <span>
           Price <Code>{r.price_key ?? "?"}</Code>

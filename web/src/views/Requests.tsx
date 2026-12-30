@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import { ListFilterIcon, PinIcon, RefreshCwIcon, WavesIcon, XIcon } from "lucide-react"
 import {
   getJSON,
   isConfigView,
@@ -9,10 +10,9 @@ import {
   useKeyVersion,
   type RequestRow,
 } from "@/api"
-import { Dash, ErrorLine, FilterSelect, Mark, RangePicker, ToggleButton, cacheHit, outputSpeed, pinTone, requestState } from "@/common"
+import { Dash, ErrorLine, FilterSelect, Mark, RangePicker, SearchInput, cacheHit, outputSpeed, requestState } from "@/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Sheet, SheetContent } from "@/components/ui/sheet"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
@@ -58,6 +58,7 @@ const LIVE_MS = 2000
 
 export function Requests({ active, openId }: { active: boolean; openId: number | null }) {
   const [filters, setFilters] = useState(INITIAL)
+  const [showFilters, setShowFilters] = useState(false)
   const [modelInput, setModelInput] = useState("")
   const [rows, setRows] = useState<RequestRow[]>([])
   const [nextBefore, setNextBefore] = useState<number | null>(null)
@@ -200,50 +201,65 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
   if (openId !== null) lastOpenId.current = openId
 
   const set = <K extends keyof Filters>(k: K, v: Filters[K]) => setFilters((f) => ({ ...f, [k]: v }))
-  const filtered =
-    filters.protocol || filters.provider || filters.route || filters.status || filters.outcome || filters.model || filters.errors
+  const count = [filters.protocol, filters.provider, filters.route, filters.status, filters.outcome, filters.errors].filter(Boolean).length
+  const filtered = count > 0 || filters.model !== ""
 
   return (
-    <div className="flex h-full flex-col pt-4 pb-4">
-      <div className="flex shrink-0 flex-wrap items-center gap-2 pb-3">
-        <RangePicker value={filters.range} onChange={(r) => set("range", r)} />
-        <FilterSelect label="Protocol" value={filters.protocol} onChange={(v) => set("protocol", v)} options={PROTOCOLS} />
-        <FilterSelect label="Provider" value={filters.provider} onChange={(v) => set("provider", v)} options={providerNames} />
-        <FilterSelect label="Route" value={filters.route} onChange={(v) => set("route", v)} options={routeNames} />
-        <FilterSelect label="Status" value={filters.status} onChange={(v) => set("status", v)} options={STATUS_CLASSES} />
-        <FilterSelect label="Outcome" value={filters.outcome} onChange={(v) => set("outcome", v)} options={OUTCOMES} />
-        <Input
+    <div className="flex h-full flex-col pb-4">
+      <div className="flex max-h-[55dvh] shrink-0 flex-wrap items-center gap-2 overflow-y-auto -mx-0.5 px-0.5 py-4 sm:py-5">
+        <SearchInput
           aria-label="Client model contains"
-          placeholder="Model contains"
-          className="w-40"
+          placeholder="Filter by model"
+          className="min-w-32 flex-1 sm:max-w-56 lg:max-w-48"
           value={modelInput}
           onChange={(e) => setModelInput(e.target.value)}
         />
-        <ToggleButton pressed={filters.errors} onChange={(v) => set("errors", v)}>
-          Errors only
-        </ToggleButton>
-        {filtered && (
-          <Button
-            variant="ghost"
-            onClick={() => {
-              setFilters({ ...INITIAL, range: filters.range })
-              setModelInput("")
-            }}
-          >
-            Clear
-          </Button>
-        )}
-        <div className="ml-auto flex items-center gap-2">
-          <Button variant="ghost" onClick={() => setReloadTick((n) => n + 1)}>
-            Refresh
-          </Button>
-          <ToggleButton pressed={live && canLive} onChange={setLive} disabled={!canLive}>
-            <span
-              aria-hidden
-              className={cn("size-1.5 rounded-full", live && canLive ? "live-dot bg-ok" : "bg-faint")}
+        <Button variant="outline" className="lg:hidden" aria-expanded={showFilters} onClick={() => setShowFilters(!showFilters)}>
+          <ListFilterIcon aria-hidden /> Filters{count > 0 && ` (${count})`}
+        </Button>
+        <div className={cn("min-w-0 basis-full flex-wrap items-center gap-1 lg:flex lg:basis-auto", showFilters ? "flex" : "hidden")}>
+          <FilterSelect label="Protocol" value={filters.protocol} onChange={(v) => set("protocol", v)} options={PROTOCOLS} />
+          <FilterSelect label="Provider" value={filters.provider} onChange={(v) => set("provider", v)} options={providerNames} />
+          <FilterSelect label="Route" value={filters.route} onChange={(v) => set("route", v)} options={routeNames} />
+          <FilterSelect label="Status" value={filters.status} onChange={(v) => set("status", v)} options={STATUS_CLASSES} />
+          <FilterSelect label="Outcome" value={filters.outcome} onChange={(v) => set("outcome", v)} options={OUTCOMES} />
+          <label className="flex h-8 cursor-pointer items-center gap-2 px-2 font-medium">
+            <input
+              type="checkbox"
+              className="size-3.5 cursor-pointer accent-foreground"
+              checked={filters.errors}
+              onChange={(e) => set("errors", e.target.checked)}
             />
+            Errors only
+          </label>
+          {filtered && (
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                setFilters({ ...INITIAL, range: filters.range })
+                setModelInput("")
+              }}
+            >
+              <XIcon aria-hidden /> Clear
+            </Button>
+          )}
+        </div>
+        <div className="ml-auto flex max-w-full flex-wrap items-center gap-2 max-sm:basis-full">
+          <RangePicker value={filters.range} onChange={(r) => set("range", r)} />
+          <Button variant="ghost" className="ml-auto size-8 px-0" aria-label="Refresh" title="Refresh" onClick={() => setReloadTick((n) => n + 1)}>
+            <RefreshCwIcon className={cn(loading && "motion-safe:animate-spin")} />
+          </Button>
+          <Button
+            variant="outline"
+            aria-pressed={live && canLive}
+            disabled={!canLive}
+            onClick={() => setLive(!live)}
+            className="gap-2 aria-pressed:border-foreground aria-pressed:bg-foreground aria-pressed:text-background"
+          >
+            <span aria-hidden className={cn("size-1.5 rounded-full", live && canLive ? "bg-ok" : "bg-faint")} />
             Live
-          </ToggleButton>
+          </Button>
         </div>
       </div>
 
@@ -255,10 +271,10 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
             <TableHeader>
               <TableRow>
                 <TableHead>Time</TableHead>
-                <TableHead>Protocol</TableHead>
                 <TableHead>Client model</TableHead>
-                <TableHead>Provider / upstream</TableHead>
                 <TableHead>Status</TableHead>
+                <TableHead>Protocol</TableHead>
+                <TableHead>Provider / upstream</TableHead>
                 <TableHead className="text-right">
                   TTFB <Unit>s</Unit>
                 </TableHead>
@@ -287,17 +303,15 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
                     </TableRow>
                   ))
                 : rows.map((r) => <Row key={r.id} r={r} selected={r.id === openId} arrived={arrived.has(r.id)} />)}
-              {!loading && rows.length === 0 && (
-                <TableRow>
-                  <TableCell colSpan={COLUMNS} className="h-24 text-center text-muted-foreground">
-                    No requests in this range{filtered ? " match these filters" : ""}.
-                  </TableCell>
-                </TableRow>
-              )}
             </TableBody>
           </Table>
+          {!loading && rows.length === 0 && (
+            <p className="sticky left-0 px-4 py-10 text-center text-muted-foreground">
+              No requests in this range{filtered ? " match these filters" : ""}.
+            </p>
+          )}
           {rows.length > 0 && (
-            <div className="sticky left-0 flex items-center gap-3 px-4 py-3 text-muted-foreground">
+            <div className="sticky left-0 flex items-center gap-3 border-t px-4 py-3 text-xs text-muted-foreground">
               <span>
                 <span className="num">{fmtInt(rows.length)}</span> {rows.length === 1 ? "row" : "rows"}
               </span>
@@ -306,7 +320,7 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
                   {loadingOlder ? "Loading" : "Older"}
                 </Button>
               ) : (
-                <span className="text-faint">no older rows</span>
+                <span className="text-muted-foreground">no older rows</span>
               )}
             </div>
           )}
@@ -341,7 +355,7 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
 const COLUMNS = 13
 
 function Unit({ children }: { children: string }) {
-  return <span className="font-normal text-faint">{children}</span>
+  return <span className="font-normal text-muted-foreground">{children}</span>
 }
 
 function N({ v }: { v: number | null }) {
@@ -363,11 +377,11 @@ function Row({ r, selected, arrived }: { r: RequestRow; selected: boolean; arriv
         if (!(e.target instanceof Element && e.target.closest("a"))) location.hash = href
       }}
     >
-      <TableCell className="num">
+      <TableCell className="num text-muted-foreground">
         <Tooltip>
           <TooltipTrigger asChild>
             <a href={href} className="outline-none focus-visible:underline">
-              {!isToday(r.ts) && <span className="text-muted-foreground">{fmtDate(r.ts).slice(5)} </span>}
+              {!isToday(r.ts) && <span className="block text-xs sm:inline">{fmtDate(r.ts).slice(5)} </span>}
               {fmtClock(r.ts)}
             </a>
           </TooltipTrigger>
@@ -377,30 +391,44 @@ function Row({ r, selected, arrived }: { r: RequestRow; selected: boolean; arriv
         </Tooltip>
       </TableCell>
       <TableCell>
-        <span className="inline-flex items-center gap-1.5">
-          {r.protocol}
+        <div className="w-max max-w-48 font-medium wrap-anywhere whitespace-normal">{r.client_model || <Dash />}</div>
+      </TableCell>
+      <TableCell>
+        <div className="flex max-w-24 flex-wrap items-center gap-x-2 text-xs">
+          <Mark tone={state.tone} className="whitespace-normal">
+            <span className="num text-[13px]">{r.status}</span>
+            {state.note && <span className="text-muted-foreground">{state.note}</span>}
+          </Mark>
+          {r.attempts > 1 && <span className="text-muted-foreground">{r.attempts} attempts</span>}
+          {pin === "moved" && (
+            <Hint text="Pin moved">
+              <PinIcon aria-label="Pin moved" className="size-3.5 text-info" />
+            </Hint>
+          )}
+        </div>
+      </TableCell>
+      <TableCell>
+        <div className="flex max-w-24 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-muted-foreground">
+          <span className="inline-flex items-center gap-1.5">
+            {r.protocol}
+            {r.stream && (
+              <Hint text="Stream">
+                <WavesIcon aria-label="Stream" className="size-3.5" />
+              </Hint>
+            )}
+          </span>
           {r.operation !== "create" && (
             <Badge title={r.operation}>{r.operation === "count_tokens" ? "count" : r.operation}</Badge>
           )}
-          {r.stream && <span className="text-faint">stream</span>}
-        </span>
-      </TableCell>
-      <TableCell className="font-medium">{r.client_model || <Dash />}</TableCell>
-      <TableCell>
-        {r.provider ?? <Dash />}
-        {r.upstream_model && r.upstream_model !== r.client_model && (
-          <span className="text-muted-foreground"> / {r.upstream_model}</span>
-        )}
+        </div>
       </TableCell>
       <TableCell>
-        <span className="inline-flex items-baseline gap-3">
-          <Mark tone={state.tone}>
-            <span className="num">{r.status}</span>
-            {state.note && <span className="text-muted-foreground">{state.note}</span>}
-            {r.attempts > 1 && <span className="text-muted-foreground"><span className="num">{r.attempts}</span> attempts</span>}
-          </Mark>
-          {pin === "moved" && <Mark tone={pinTone(pin)}>pin moved</Mark>}
-        </span>
+        <div className="w-max max-w-64 wrap-anywhere whitespace-normal">
+          {r.provider ?? <Dash />}
+          {r.upstream_model && r.upstream_model !== r.client_model && (
+            <span className="text-xs text-muted-foreground"> / {r.upstream_model}</span>
+          )}
+        </div>
       </TableCell>
       <TableCell className="num text-right">{r.ttfb_ms === null ? <Dash /> : fmtSeconds(r.ttfb_ms)}</TableCell>
       <TableCell className="num text-right">{fmtSeconds(r.total_ms)}</TableCell>
@@ -421,7 +449,7 @@ function Row({ r, selected, arrived }: { r: RequestRow; selected: boolean; arriv
           <N v={r.output_tokens} />
         </Hint>
       </TableCell>
-      <TableCell className="num text-right">{r.cost_usd === null ? <Dash /> : fmtUSD(r.cost_usd)}</TableCell>
+      <TableCell className="num text-right font-medium">{r.cost_usd === null ? <Dash /> : fmtUSD(r.cost_usd)}</TableCell>
     </TableRow>
   )
 }
@@ -434,7 +462,7 @@ function Hint({ text, children }: { text: string | null; children: ReactNode }) 
       <TooltipTrigger asChild>
         <span>{children}</span>
       </TooltipTrigger>
-      <TooltipContent side="top" className="num">
+      <TooltipContent side="top">
         {text}
       </TooltipContent>
     </Tooltip>

@@ -1,28 +1,23 @@
 @import "tailwindcss";
-@import "tw-animate-css";
 @import "@fontsource-variable/mona-sans/wdth.css";
 @import "@fontsource/commit-mono/latin-400.css";
 @import "@fontsource/commit-mono/latin-500.css";
 
 @custom-variant dark (@media (prefers-color-scheme: dark));
 
-/*
-  Ledger palette: warm paper neutrals (hue 85, chroma under 0.01) and ink text.
-  Color is reserved for state: ok, warn (failover, half-open), err (errors,
-  open breaker), info (moved pin).
-*/
+/* Keep the canvas achromatic so state changes stand out. */
 :root {
-  --background: oklch(0.986 0.003 85);
-  --surface: oklch(0.968 0.004 85);
-  --muted: oklch(0.948 0.005 85);
-  --foreground: oklch(0.23 0.008 85);
-  --muted-foreground: oklch(0.5 0.008 85);
-  --faint: oklch(0.74 0.006 85);
-  --border: oklch(0.895 0.005 85);
-  --rule: oklch(0.93 0.004 85);
-  --input: oklch(0.86 0.006 85);
-  --ring: oklch(0.6 0.01 85);
-  --popover: oklch(0.995 0.002 85);
+  --background: oklch(1 0 0);
+  --surface: oklch(0.974 0 0);
+  --muted: oklch(0.936 0 0);
+  --foreground: oklch(0.205 0 0);
+  --muted-foreground: oklch(0.474 0 0);
+  --faint: oklch(0.66 0 0);
+  --border: oklch(0.895 0 0);
+  --rule: oklch(0.927 0 0);
+  --input: oklch(0.861 0 0);
+  --ring: oklch(0.52 0 0);
+  --popover: oklch(1 0 0);
   --popover-foreground: var(--foreground);
   --primary: var(--foreground);
   --primary-foreground: var(--background);
@@ -30,38 +25,38 @@
   --accent-foreground: var(--foreground);
   --destructive: var(--err);
 
-  --ok: oklch(0.6 0.13 150);
+  --ok: oklch(0.605 0.135 160);
   --warn: oklch(0.72 0.15 70);
   --err: oklch(0.57 0.19 28);
   --info: oklch(0.57 0.13 250);
   --ok-ink: oklch(0.45 0.1 150);
   --warn-ink: oklch(0.5 0.11 65);
   --err-ink: oklch(0.5 0.17 28);
-  --flash: oklch(0.93 0.04 85);
+  --flash: oklch(0.9 0 0);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --background: oklch(0.175 0.004 85);
-    --surface: oklch(0.2 0.005 85);
-    --muted: oklch(0.245 0.005 85);
-    --foreground: oklch(0.91 0.006 85);
-    --muted-foreground: oklch(0.67 0.008 85);
-    --faint: oklch(0.44 0.006 85);
-    --border: oklch(0.3 0.006 85);
-    --rule: oklch(0.245 0.005 85);
-    --input: oklch(0.34 0.006 85);
-    --ring: oklch(0.55 0.01 85);
-    --popover: oklch(0.22 0.005 85);
+    --background: oklch(0.165 0 0);
+    --surface: oklch(0.213 0 0);
+    --muted: oklch(0.267 0 0);
+    --foreground: oklch(0.94 0 0);
+    --muted-foreground: oklch(0.724 0 0);
+    --faint: oklch(0.552 0 0);
+    --border: oklch(0.317 0 0);
+    --rule: oklch(0.27 0 0);
+    --input: oklch(0.361 0 0);
+    --ring: oklch(0.73 0 0);
+    --popover: oklch(0.235 0 0);
 
-    --ok: oklch(0.72 0.14 150);
+    --ok: oklch(0.739 0.145 160);
     --warn: oklch(0.79 0.14 75);
     --err: oklch(0.68 0.18 28);
     --info: oklch(0.7 0.12 250);
     --ok-ink: oklch(0.78 0.12 150);
     --warn-ink: oklch(0.82 0.12 75);
     --err-ink: oklch(0.75 0.15 28);
-    --flash: oklch(0.29 0.03 85);
+    --flash: oklch(0.36 0 0);
   }
 }
 
@@ -94,11 +89,10 @@
   --color-warn-ink: var(--warn-ink);
   --color-err-ink: var(--err-ink);
 
-  /* Radius scale: marks 2px, controls 4px, panels 6px. */
-  --radius-xs: 2px;
-  --radius-sm: 4px;
-  --radius-md: 4px;
-  --radius-lg: 6px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 7px;
+  --radius-lg: 9px;
 }
 
 @layer base {
@@ -116,11 +110,32 @@
     font-family: var(--font-sans);
     font-size: 13px;
     line-height: 1.45;
-    font-stretch: 96%;
+    font-stretch: 98%;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
   .num {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+}
+
+@media (pointer: coarse) {
+  [data-slot="button"],
+  [data-slot="input"],
+  [data-slot="select-trigger"],
+  [data-slot="select-item"],
+  [role="group"],
+  label:has(input[type="checkbox"]) {
+    min-height: 40px;
+  }
+  [data-slot="button"] {
+    min-width: 40px;
+  }
+  [data-slot="input"] {
+    font-size: 16px;
   }
 }
 
@@ -134,21 +149,11 @@
   }
 }
 .row-arrived > td {
-  animation: arrive 1.6s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-@keyframes live-pulse {
-  50% {
-    opacity: 0.35;
-  }
-}
-.live-dot {
-  animation: live-pulse 1.6s ease-in-out infinite;
+  animation: arrive 900ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .row-arrived > td,
-  .live-dot {
+  .row-arrived > td {
     animation: none;
   }
 }

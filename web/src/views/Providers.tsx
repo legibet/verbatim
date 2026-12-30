@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { ChevronRightIcon, RefreshCwIcon } from "lucide-react"
 import { isConfigReload, isConfigView, isProvidersView, postJSON, useApi, type ConfigReload, type EndpointView } from "@/api"
 import { Dash, ErrorLine, Mark, SectionTitle } from "@/common"
 import { Badge } from "@/components/ui/badge"
@@ -17,7 +18,7 @@ export function Providers() {
   if (!data)
     return (
       <div className="space-y-3 pt-6">
-        <Skeleton className="h-4 w-80" />
+        <Skeleton className="h-4 w-full max-w-80" />
         <Skeleton className="h-40 w-full" />
       </div>
     )
@@ -25,7 +26,7 @@ export function Providers() {
   return (
     <div className="space-y-8 pt-5 pb-10">
       <section>
-        <div className="mb-3 flex flex-wrap items-baseline gap-x-5 gap-y-1">
+        <div className="mb-5 flex min-h-8 flex-wrap items-center gap-x-5 gap-y-1">
           <span>
             <span className="num">{fmtInt(data.pins_total)}</span> live {data.pins_total === 1 ? "pin" : "pins"}
           </span>
@@ -40,7 +41,7 @@ export function Providers() {
               </>
             )}
           </span>
-          <span className="text-muted-foreground">Counts cover the last hour.</span>
+          <span className="text-muted-foreground sm:ml-auto">Counts cover the last hour.</span>
         </div>
         <div className="overflow-x-auto rounded-lg border">
           <Table>
@@ -115,7 +116,7 @@ function ModelsAge({ e }: { e: EndpointView }) {
         </TooltipContent>
       </Tooltip>
     )
-  if (e.models_age_s === null) return <span className="text-faint">never fetched</span>
+  if (e.models_age_s === null) return <span className="text-muted-foreground">never fetched</span>
   return fmtAge(e.models_age_s)
 }
 
@@ -175,6 +176,7 @@ function ConfigSection({ onReloaded }: { onReloaded: () => void }) {
       <SectionTitle
         aside={
           <Button variant="outline" size="sm" disabled={reloading} onClick={() => void reloadConfig()}>
+            <RefreshCwIcon aria-hidden className={cn(reloading && "motion-safe:animate-spin")} />
             {reloading ? "Reloading config" : "Reload config"}
           </Button>
         }
@@ -209,19 +211,19 @@ function ConfigSection({ onReloaded }: { onReloaded: () => void }) {
           )}
         </div>
       )}
-      <details className="group">
-        <summary className="flex w-fit cursor-pointer list-none items-baseline gap-2 outline-none select-none focus-visible:underline [&::-webkit-details-marker]:hidden">
-          <span aria-hidden className="inline-block w-3 text-muted-foreground group-open:rotate-90">
-            ›
+      <details className="group overflow-hidden rounded-lg border">
+        <summary className="flex cursor-pointer list-none items-center gap-2 px-4 py-3 outline-offset-[-2px] select-none hover:bg-surface [&::-webkit-details-marker]:hidden">
+          <ChevronRightIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground group-open:rotate-90" />
+          <span className="font-medium">
+            Served configuration
+            <span className="block font-normal text-muted-foreground sm:ml-2 sm:inline">Keys, header values, and URL credentials are redacted.</span>
           </span>
-          <span>Served configuration</span>
-          <span className="text-muted-foreground">keys, header values, and URL credentials are redacted</span>
         </summary>
-        <div className="mt-1 ml-5">
+        <div className="border-t">
           {error ? (
             <ErrorLine error={error} />
           ) : (
-            <pre className="overflow-x-auto rounded-lg border bg-surface px-4 py-3 font-mono text-[12px] leading-relaxed">
+            <pre className="overflow-x-auto bg-surface px-4 py-3 font-mono text-[12px] leading-relaxed">
               {data ? JSON.stringify(data, null, 2) : "Loading"}
             </pre>
           )}

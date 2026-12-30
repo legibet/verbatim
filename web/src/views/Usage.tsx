@@ -27,7 +27,7 @@ export function Usage() {
   const providerNames = config.data && isObject(config.data.providers) ? Object.keys(config.data.providers).sort() : []
 
   return (
-    <div className="space-y-6 pt-4 pb-10">
+    <div className="space-y-5 pt-4 pb-10 sm:pt-5">
       <div className="flex flex-wrap items-center gap-2">
         <RangePicker value={range} onChange={setRange} presets={["24h", "7d", "30d", "all", "custom"]} />
         <FilterSelect
@@ -37,18 +37,18 @@ export function Usage() {
           options={["chat", "responses", "anthropic", "images", "gemini"]}
         />
         <FilterSelect label="Provider" value={provider} onChange={setProvider} options={providerNames} />
-        <div className="ml-auto flex items-center gap-2">
-          <span className="text-muted-foreground" id="group-by-label">
+        <div className="flex items-center gap-2 sm:ml-auto">
+          <span className="text-muted-foreground max-sm:sr-only" id="group-by-label">
             Group by
           </span>
-          <div role="group" aria-labelledby="group-by-label" className="inline-flex h-8 items-center rounded-sm border border-input bg-surface p-0.5">
+          <div role="group" aria-labelledby="group-by-label" className="inline-flex h-8 items-center rounded-md bg-muted p-0.5">
             {GROUPS.map((g) => (
               <button
                 key={g.id}
                 type="button"
                 aria-pressed={by === g.id}
                 onClick={() => setBy(g.id)}
-                className="inline-flex h-full cursor-pointer items-center rounded-xs px-2.5 text-[12.5px] whitespace-nowrap text-muted-foreground outline-none transition-[scale] duration-150 active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring/60 aria-pressed:bg-background aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:shadow-[0_0_0_1px_var(--border),0_1px_2px_rgb(0_0_0/0.06)] [@media(hover:hover)]:hover:text-foreground"
+                className="inline-flex h-full cursor-pointer items-center rounded-sm px-3 font-medium whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm"
               >
                 {g.label}
               </button>
@@ -65,7 +65,7 @@ export function Usage() {
         <>
           <Totals t={data.total} />
 
-          <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
+          <div className="grid grid-cols-1 gap-y-5 border-y py-5 md:grid-cols-2 md:divide-x md:[&>section:first-child]:pr-6 md:[&>section:last-child]:pl-6">
             <DayChart
               title="Cost per day"
               unit="USD, UTC days"
@@ -109,11 +109,11 @@ function Unpriced({ models }: { models: UsageView["unpriced_models"] }) {
       {models.length === 0 ? (
         <p className="text-muted-foreground">None in this range.</p>
       ) : (
-        <ul className="w-fit min-w-80 divide-y divide-rule rounded-lg border">
+        <ul className="w-full max-w-md divide-y divide-rule border-y">
           {models.map((m) => (
-            <li key={m.model} className="flex items-baseline justify-between gap-8 px-3.5 py-2">
+            <li key={m.model} className="flex items-baseline justify-between gap-4 py-2 wrap-anywhere">
               <span className="font-medium">{m.model || "(no model)"}</span>
-              <span className="num text-muted-foreground">
+              <span className="num shrink-0 text-muted-foreground">
                 {fmtInt(m.count)} {m.count === 1 ? "request" : "requests"}
               </span>
             </li>
@@ -127,6 +127,7 @@ function Unpriced({ models }: { models: UsageView["unpriced_models"] }) {
 // Chart accessors live at module scope so the chart effect sees stable functions.
 const costOf = (a: Aggregate) => a.cost_usd
 const tokensOf = (a: Aggregate) => a.input_tokens + a.cache_read_tokens + a.cache_write_tokens + a.output_tokens
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumSignificantDigits: 4 })
 const fmtCost = (v: number) => "$" + fmtUSD(v)
 
 // priced reports whether any request behind an aggregate has a cost; where
@@ -155,23 +156,15 @@ function Totals({ t }: { t: Aggregate }) {
   ]
   return (
     <div>
-      <div className="grid grid-cols-5 overflow-hidden rounded-lg border min-[1360px]:grid-cols-10">
-        {cells.map((c, i) => (
-          <div
-            key={c.label}
-            className={cn(
-              "border-rule px-4 py-3",
-              i % 5 !== 0 && "border-l",
-              i >= 5 && "border-t min-[1360px]:border-t-0",
-              i === 5 && "min-[1360px]:border-l",
-            )}
-          >
-            <div className="text-[11.5px] text-muted-foreground">{c.label}</div>
-            <div className={cn("num mt-1 text-[18px] leading-tight tracking-[-0.01em]", c.tone)}>{c.value}</div>
+      <dl className="grid grid-cols-2 gap-x-3 gap-y-4 sm:grid-cols-5 2xl:grid-cols-10">
+        {cells.map((c) => (
+          <div key={c.label}>
+            <dt className="text-xs text-muted-foreground">{c.label}</dt>
+            <dd className={cn("num mt-1 text-[18px] leading-tight tracking-tight wrap-anywhere", c.tone)}>{c.value}</dd>
           </div>
         ))}
-      </div>
-      <p className="mt-2 text-muted-foreground">
+      </dl>
+      <p className="mt-3 text-xs text-muted-foreground">
         <Coverage a={t} />
       </p>
     </div>
@@ -315,27 +308,34 @@ function DayChart({
       font: `11px ${v("--font-mono") || "monospace"}`,
     }
     const xs = keys.map((k) => Date.parse(k) / 1000)
+    const height = 176
     const plot = new uPlot(
       {
         width: node.clientWidth,
-        height: 160,
-        padding: [8, 4, 0, 0],
+        height,
+        padding: [8, 20, 0, 0],
         legend: { show: false },
         // Bars are UTC days, so ticks must be placed in UTC too.
         tzDate: (ts) => uPlot.tzDate(new Date(ts * 1000), "Etc/UTC"),
         cursor: { y: false, points: { show: false }, drag: { x: false, y: false } },
         scales: { x: { time: true, range: (_u, min, max) => [min - 43_200, max + 43_200] }, y: { range: (_u, _min, max) => [0, max > 0 ? max * 1.1 : 1] } },
         axes: [
-          { ...axis, size: 30, grid: { show: false }, values: (_u, ticks) => ticks.map((t) => new Date(t * 1000).toISOString().slice(5, 10)) },
-          { ...axis, size: 64, values: (_u, ticks) => ticks.map((t) => fmt(t)) },
+          {
+            ...axis,
+            size: 26,
+            grid: { show: false },
+            // On short ranges uPlot proposes sub-day ticks, which repeat the same date.
+            splits: (_u, _axis, _min, _max, step) => xs.filter((_, i) => i % Math.ceil(step / 86_400) === 0),
+            values: (_u, ticks) => ticks.map((t) => new Date(t * 1000).toISOString().slice(5, 10)),
+          },
+          { ...axis, size: 62, values: (_u, ticks) => ticks.map((t) => (value === costOf ? "$" : "") + compact.format(t)) },
         ],
         series: [
           {},
           {
-            fill: v("--faint"),
-            stroke: v("--faint"),
+            fill: v("--foreground"),
             width: 0,
-            paths: uPlot.paths.bars!({ size: [0.7, 28], gap: 1 }),
+            paths: uPlot.paths.bars!({ size: [0.58, 34], gap: 1, radius: 0.06 }),
             points: { show: false },
           },
         ],
@@ -344,27 +344,27 @@ function DayChart({
       [xs, values],
       node,
     )
-    const ro = new ResizeObserver(() => plot.setSize({ width: node.clientWidth, height: 160 }))
+    const ro = new ResizeObserver(() => plot.setSize({ width: node.clientWidth, height }))
     ro.observe(node)
     return () => {
       ro.disconnect()
       plot.destroy()
     }
-  }, [keys, values, fmt, dark])
+  }, [keys, values, value, dark])
 
   return (
-    <section className="rounded-lg border px-4 pt-3 pb-2">
-      <div className="mb-1 flex items-baseline justify-between gap-4">
-        <h2 className="text-[13px] font-semibold">
-          {title} <span className="font-normal text-muted-foreground">{unit}</span>
+    <section className="min-w-0">
+      <div className="mb-3 flex items-baseline justify-between gap-2">
+        <h2 className="text-[15px] font-semibold tracking-tight">
+          {title} <span className="block text-xs font-normal tracking-normal text-muted-foreground lg:ml-1 lg:inline">{unit}</span>
         </h2>
-        <span className="num whitespace-nowrap text-muted-foreground">
+        <span className="num text-right text-xs text-muted-foreground">
           {hover !== null && keys[hover] ? (
             <>
-              {keys[hover]} {amount(days.find((d) => d.key === keys[hover]))}
+              <span className="block lg:inline">{keys[hover]}</span> {amount(days.find((d) => d.key === keys[hover]))}
             </>
           ) : (
-            <>total {amount(total)}</>
+            <><span className="block lg:inline">total</span> {amount(total)}</>
           )}
         </span>
       </div>

@@ -1,4 +1,5 @@
 import { Fragment, useState, type ReactNode } from "react"
+import { ChevronRightIcon, DownloadIcon, RefreshCwIcon } from "lucide-react"
 import {
   isModelsView,
   isPricingSync,
@@ -10,12 +11,11 @@ import {
   type PricingSync,
   type TargetPrice,
 } from "@/api"
-import { Dash, ErrorLine, Mark } from "@/common"
+import { Dash, ErrorLine, Mark, SearchInput } from "@/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { DetailTable, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { fmtInt, fmtPrice } from "@/format"
 import { cn } from "@/lib/utils"
@@ -68,7 +68,7 @@ export function Models() {
   if (!data)
     return (
       <div className="space-y-3 pt-6">
-        <Skeleton className="h-4 w-80" />
+        <Skeleton className="h-4 w-full max-w-80" />
         <Skeleton className="h-40 w-full" />
       </div>
     )
@@ -79,24 +79,26 @@ export function Models() {
     : data.models
 
   return (
-    <div className="space-y-4 pt-4 pb-10">
+    <div className="space-y-4 pt-4 pb-10 sm:space-y-5 sm:pt-5">
       <div className="flex flex-wrap items-center gap-2">
-        <Input
+        <SearchInput
           aria-label="Filter by model or provider"
           placeholder="Model or provider"
-          className="w-56"
+          className="min-w-36 flex-1 sm:max-w-56"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         />
-        <div className="ml-auto flex items-center gap-3">
-          <span className="num text-muted-foreground">
-            {q ? `${shown.length} of ${data.models.length}` : data.models.length}{" "}
-            {data.models.length === 1 ? "model" : "models"}
-          </span>
+        <span className="text-muted-foreground sm:ml-1">
+          {q ? `${shown.length} of ${data.models.length}` : data.models.length}{" "}
+          {data.models.length === 1 ? "model" : "models"}
+        </span>
+        <div className="flex flex-wrap items-center gap-2 max-sm:basis-full sm:ml-auto">
           <Button variant="outline" disabled={syncing} onClick={() => void sync()}>
+            <RefreshCwIcon aria-hidden className={cn(syncing && "motion-safe:animate-spin")} />
             {syncing ? "Syncing prices" : "Sync prices"}
           </Button>
           <Button variant="outline" disabled={refreshing} onClick={() => void refresh()}>
+            <DownloadIcon aria-hidden />
             {refreshing ? "Fetching model lists" : "Fetch model lists"}
           </Button>
         </div>
@@ -119,7 +121,7 @@ export function Models() {
                 <TableHead>Model</TableHead>
                 <TableHead>Route</TableHead>
                 <TableHead>Providers</TableHead>
-                <TableHead className="w-full">Protocols</TableHead>
+                <TableHead className="w-1/4">Protocols</TableHead>
                 <PriceHeads />
               </TableRow>
             </TableHeader>
@@ -142,7 +144,7 @@ function PriceHeads({ as: Head = TableHead }: { as?: typeof TableHead | "th" }) 
     <>
       {["Input", "Output", "Cache read"].map((l) => (
         <Head key={l} className="text-right!">
-          {l} <span className="font-normal text-faint">$/M</span>
+          {l} <span className="font-normal text-muted-foreground">$/M</span>
         </Head>
       ))}
     </>
@@ -196,7 +198,7 @@ function Footnotes({ data }: { data: ModelsView }) {
       )}
       {failing.length > 0 && (
         <p>
-          <Mark tone="warn">
+          <Mark tone="warn" className="wrap-anywhere whitespace-normal">
             <span>
               No model list from{" "}
               {failing.map((f, i) => (
@@ -242,18 +244,13 @@ function ModelRows({ m, open, onToggle }: { m: ModelView; open: boolean; onToggl
             type="button"
             disabled={!listed}
             aria-expanded={listed ? open : undefined}
-            className="inline-flex items-baseline gap-2 font-medium outline-none focus-visible:underline enabled:cursor-pointer"
+            className="inline-flex items-center gap-2 font-medium outline-none focus-visible:underline enabled:cursor-pointer"
             onClick={(e) => {
               e.stopPropagation()
               onToggle()
             }}
           >
-            <span
-              aria-hidden
-              className={cn("inline-block w-2.5 text-muted-foreground", open && "rotate-90", !listed && "invisible")}
-            >
-              ›
-            </span>
+            <ChevronRightIcon aria-hidden className={cn("size-3.5 text-muted-foreground", open && "rotate-90", !listed && "invisible")} />
             {m.name}
           </button>
         </TableCell>
@@ -286,8 +283,8 @@ function ModelRows({ m, open, onToggle }: { m: ModelView; open: boolean; onToggl
         )}
       </TableRow>
       {open && listed && (
-        <TableRow className="[@media(hover:hover)]:hover:[&>td]:bg-transparent">
-          <TableCell colSpan={7} className="py-3 pl-8.5 whitespace-normal">
+        <TableRow className="bg-surface">
+          <TableCell colSpan={7} className="py-3 whitespace-normal first:pl-9">
             <Targets m={m} />
           </TableCell>
         </TableRow>
@@ -299,7 +296,7 @@ function ModelRows({ m, open, onToggle }: { m: ModelView; open: boolean; onToggl
 // Targets lists each protocol's targets by priority.
 function Targets({ m }: { m: ModelView }) {
   return (
-    <table className="w-full max-w-5xl border-separate border-spacing-0 overflow-hidden rounded-lg border bg-background text-[12.5px] [&_td]:h-8 [&_td]:border-t [&_td]:border-rule [&_td]:px-3 [&_th]:h-7 [&_th]:bg-surface [&_th]:px-3 [&_th]:text-left [&_th]:text-[11.5px] [&_th]:font-medium [&_th]:whitespace-nowrap [&_th]:text-muted-foreground">
+    <DetailTable className="text-left">
       <thead>
         <tr>
           <th>Protocol</th>
@@ -319,7 +316,7 @@ function Targets({ m }: { m: ModelView }) {
                 </td>
               )}
               <td className="num text-right">{t.priority}</td>
-              <td className="break-all">
+              <td className="min-w-48 wrap-anywhere">
                 {t.provider}
                 <span className="text-muted-foreground"> / {t.upstream_model}</span>
               </td>
@@ -328,7 +325,7 @@ function Targets({ m }: { m: ModelView }) {
           )),
         )}
       </tbody>
-    </table>
+    </DetailTable>
   )
 }
 
