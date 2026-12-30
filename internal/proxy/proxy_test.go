@@ -563,6 +563,144 @@ affinity:
 	}
 }
 
+// gzip and x-gzip bodies release each completed member's bytes during write,
+// before close, so the parser sees the response id prior to flushing.
+func TestUsageTeeGzipReleasesBeforeClose(t *testing.T) {
+	gzipMember := func(s string) []byte {
+		var b bytes.Buffer
+		zw := gzip.NewWriter(&b)
+		io.WriteString(zw, s)
+		zw.Close()
+		return b.Bytes()
+	}
+
+	for _, tc := range []struct {
+		name, encoding string
+		body           []byte
+		wantID         string
+	}{
+		{
+			name:     "single",
+			encoding: "gzip",
+			body:     gzipMember(`{"id":"resp_single","object":"response","usage":{"input_tokens":4,"output_tokens":2}}`),
+			wantID:   "resp_single",
+		},
+		{
+			name:     "x-gzip",
+			encoding: "x-gzip",
+			body:     gzipMember(`{"id":"resp_xgz","object":"response","usage":{"input_tokens":4,"output_tokens":2}}`),
+			wantID:   "resp_xgz",
+		},
+		{
+			name:     "multistream",
+			encoding: "gzip",
+			body: slices.Concat(
+				gzipMember(`{"id":"resp_multi","object":`),
+				gzipMember(`"response","usage":{"input_tokens":4,"output_tokens":2}}`),
+			),
+			wantID: "resp_multi",
+		},
+		{
+			name:     "empty leading member",
+			encoding: "gzip",
+			body: slices.Concat(
+				gzipMember(""),
+				gzipMember(`{"id":"resp_empty_lead","object":"response","usage":{"input_tokens":4,"output_tokens":2}}`),
+			),
+			wantID: "resp_empty_lead",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tee := newUsageTee(
+				protocol.Lookup(protocol.Responses).NewUsageParser(protocol.Create, false),
+				http.Header{"Content-Encoding": {tc.encoding}},
+			)
+			tee.write(tc.body)
+			if got := tee.responseID(); got != tc.wantID {
+				t.Errorf("responseID before close = %q, want %q", got, tc.wantID)
+			}
+			tee.close()
+			tee.close() // idempotent
+			u, ok := tee.usage()
+			if !ok || deref(u.Input) != int64(4) || deref(u.Output) != int64(2) {
+				t.Errorf("usage = %+v (ok=%v), want input=4 output=2", u, ok)
+			}
+		})
+	}
+
+	t.Run("corrupt second member", func(t *testing.T) {
+		body := slices.Concat(
+			gzipMember(`{"id":"resp_ok_first","object":"response"}`),
+			[]byte{0x1f, 0x8b, 0xff, 0xff},
+		)
+		tee := newUsageTee(
+			protocol.Lookup(protocol.Responses).NewUsageParser(protocol.Create, false),
+			http.Header{"Content-Encoding": {"gzip"}},
+		)
+		tee.write(body)
+		if got := tee.responseID(); got != "resp_ok_first" {
+			t.Errorf("responseID before close = %q, want %q", got, "resp_ok_first")
+		}
+		tee.write([]byte("trailing"))
+		tee.close()
+	})
+}
+
+// A Content-Length gzip Responses body (not flushed/chunked): ownership is
+// already recorded the moment the client finishes reading the body, so an
+// immediate previous_response_id follow-up succeeds.
+func TestGzipContentLengthOwnership(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	io.WriteString(zw, `{"id":"resp_gzcl","object":"response","status":"completed","usage":{"input_tokens":3,"output_tokens":1}}`)
+	zw.Close()
+
+	a := newUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Write(gz.Bytes())
+	})
+	b := newUpstream(t, reply(200, `{"id":"resp_b","object":"response"}`))
+	g := newGateway(t, "providers:\n"+prov("a", "responses", a.URL)+prov("b", "responses", b.URL)+`
+routes:
+  - model: m
+    targets: [{provider: b}, {provider: a, priority: 2}]
+affinity:
+  fallback: none
+`)
+	b.Close() // the create fails over to a
+
+	req, _ := http.NewRequest("POST", g.URL+"/v1/responses", strings.NewReader(`{"model":"m","input":"hi"}`))
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := http.DefaultTransport.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	got, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 || string(got) != gz.String() {
+		t.Fatalf("create: %d %q", resp.StatusCode, got)
+	}
+	if cl := resp.Header.Get("Content-Length"); cl != strconv.Itoa(gz.Len()) {
+		t.Fatalf("Content-Length = %q, want %d", cl, gz.Len())
+	}
+
+	if p, _, ok, err := g.store.Owner("resp_gzcl"); err != nil || !ok || p != "a" {
+		t.Fatalf("owner immediately after body read = %q (ok=%v, err=%v), want a", p, ok, err)
+	}
+
+	res := g.post(t, "/v1/responses", `{"model":"m","previous_response_id":"resp_gzcl","input":"more"}`)
+	if res.status != 200 || a.count() != 2 {
+		t.Fatalf("continuation: %d %s, a got %d", res.status, res.body, a.count())
+	}
+	if o := gjson.Get(g.row(t, res.rid).RoutingJSON, "owner.provider").Str; o != "a" {
+		t.Errorf("routing owner = %q", o)
+	}
+}
+
 // twoTargets is a chat route over providers a (tried first) and b.
 func twoTargets(a, b string, extra string) string {
 	return "providers:\n" + prov("a", "chat", a) + prov("b", "chat", b) + `

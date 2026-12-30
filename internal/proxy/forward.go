@@ -702,6 +702,9 @@ func (x *exchange) commit(resp *http.Response, c route.Candidate) {
 		if n > 0 {
 			chunk := buf[:n]
 			tee.write(chunk)
+			if errors.Is(err, io.EOF) {
+				tee.close()
+			}
 			if needOwner {
 				recordOwner()
 			}
