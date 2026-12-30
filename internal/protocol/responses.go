@@ -8,8 +8,9 @@ import (
 	"github.com/tidwall/gjson"
 )
 
-// responsesProtocol is the OpenAI Responses API: creating a response, and
-// the standalone web search Codex calls for models that get no hosted tools.
+// responsesProtocol is the OpenAI Responses API: creating a response, counting
+// input tokens, and the standalone web search Codex calls for models that get
+// no hosted tools.
 type responsesProtocol struct{ bodyModel }
 
 func (responsesProtocol) ID() ID { return Responses }
@@ -21,6 +22,8 @@ func (responsesProtocol) Match(method, path string) (Operation, bool) {
 	switch path {
 	case "/v1/responses":
 		return Create, true
+	case "/v1/responses/input_tokens":
+		return CountTokens, true
 	case "/v1/alpha/search":
 		return Search, true
 	}
@@ -28,10 +31,14 @@ func (responsesProtocol) Match(method, path string) (Operation, bool) {
 }
 
 func (responsesProtocol) Suffix(op Operation, _, _ string) string {
-	if op == Search {
+	switch op {
+	case CountTokens:
+		return "/responses/input_tokens"
+	case Search:
 		return "/alpha/search"
+	default:
+		return "/responses"
 	}
-	return "/responses"
 }
 
 func (responsesProtocol) ModelsPath(after string) string { return openAIModelsPath(after) }
@@ -56,7 +63,11 @@ func (responsesProtocol) ContinuationRef(body []byte) (string, bool) {
 	return "", false
 }
 
-func (responsesProtocol) NewUsageParser(_ Operation, stream bool) UsageParser {
+// NewUsageParser ignores stream for count_tokens, which never streams.
+func (responsesProtocol) NewUsageParser(op Operation, stream bool) UsageParser {
+	if op == CountTokens {
+		return newUsageParser(false, observeResponsesCount)
+	}
 	return newUsageParser(stream, observeResponses)
 }
 
@@ -83,6 +94,15 @@ func observeResponses(st *usageState, _ string, obj gjson.Result) {
 	if typ == "response.failed" || typ == "error" {
 		st.errorEvent = true
 	}
+}
+
+// observeResponsesCount reads a responses input_tokens count response:
+// {"object": "response.input_tokens", "input_tokens": n}.
+func observeResponsesCount(st *usageState, _ string, obj gjson.Result) {
+	if obj.Get("input_tokens").Type != gjson.Number {
+		return
+	}
+	st.set(obj, func(u gjson.Result) Usage { return Usage{Input: num(u.Get("input_tokens"))} })
 }
 
 func (responsesProtocol) ErrorBody(_ int, code, msg string) []byte { return openAIErrorBody(code, msg) }

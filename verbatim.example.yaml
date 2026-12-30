@@ -40,8 +40,8 @@ server:
 # An endpoint's base_url is the base URL that protocol's official SDK takes,
 # as the provider documents it (what you would put in OPENAI_BASE_URL or
 # ANTHROPIC_BASE_URL). verbatim appends only the operation suffix:
-#   chat, responses: /chat/completions, /responses, /alpha/search, /models
-#                    (the OpenAI SDK base URL already ends in /v1)
+#   chat, responses: /chat/completions, /responses, /responses/input_tokens,
+#                    /alpha/search, /models (the OpenAI SDK base URL already ends in /v1)
 #   images:          /images/generations, /images/edits, /models
 #   anthropic:       /v1/messages, /v1/messages/count_tokens, /v1/models
 #   gemini:          /v1/models/{model}:{method}, /v1beta/models/{model}:{method}, /v1beta/models

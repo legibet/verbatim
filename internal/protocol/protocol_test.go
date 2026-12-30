@@ -32,6 +32,7 @@ func TestMatchPath(t *testing.T) {
 	}{
 		{"POST", "/v1/chat/completions", Chat, Create},
 		{"POST", "/v1/responses", Responses, Create},
+		{"POST", "/v1/responses/input_tokens", Responses, CountTokens},
 		{"POST", "/v1/alpha/search", Responses, Search},
 		{"POST", "/v1/images/generations", Images, Generate},
 		{"POST", "/v1/images/edits", Images, Edit},
@@ -45,6 +46,8 @@ func TestMatchPath(t *testing.T) {
 		{"POST", "/v1/responses/abc", "", ""},
 		{"GET", "/v1/responses/abc", "", ""},
 		{"POST", "/v1/responses/compact", "", ""},
+		{"GET", "/v1/responses/input_tokens", "", ""},
+		{"POST", "/v1/responses/input_tokens/", "", ""},
 		{"GET", "/v1/alpha/search", "", ""},
 		{"POST", "/alpha/search", "", ""},
 		{"GET", "/v1/images/generations", "", ""},
@@ -95,6 +98,7 @@ func TestSuffix(t *testing.T) {
 	}{
 		{Chat, Create, "/chat/completions"},
 		{Responses, Create, "/responses"},
+		{Responses, CountTokens, "/responses/input_tokens"},
 		{Responses, Search, "/alpha/search"},
 		{Images, Generate, "/images/generations"},
 		{Images, Edit, "/images/edits"},
