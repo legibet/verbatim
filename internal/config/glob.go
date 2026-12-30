@@ -8,25 +8,43 @@ import "strings"
 // both ends. path.Match is deliberately not used because its '*' stops at '/'
 // and it gives '?', '[' and '\' special meaning.
 func MatchGlob(pattern, name string) bool {
-	parts := strings.Split(pattern, "*")
-	if len(parts) == 1 {
+	firstStar := strings.IndexByte(pattern, '*')
+	if firstStar < 0 {
 		return pattern == name
 	}
-	first, last := parts[0], parts[len(parts)-1]
-	if len(name) < len(first)+len(last) || !strings.HasPrefix(name, first) || !strings.HasSuffix(name, last) {
+	first := pattern[:firstStar]
+	if !strings.HasPrefix(name, first) {
 		return false
 	}
+	name = name[len(first):]
+
+	lastStar := strings.LastIndexByte(pattern, '*')
+	last := pattern[lastStar+1:]
+	if firstStar == lastStar {
+		return strings.HasSuffix(name, last)
+	}
+	if !strings.HasSuffix(name, last) {
+		return false
+	}
+	rest := name[:len(name)-len(last)]
+
 	// With only '*' as a wildcard, taking the leftmost occurrence of each
 	// middle part never loses a match.
-	rest := name[len(first) : len(name)-len(last)]
-	for _, part := range parts[1 : len(parts)-1] {
-		i := strings.Index(rest, part)
-		if i < 0 {
-			return false
+	mid := pattern[firstStar+1 : lastStar]
+	for {
+		part, after, hasStar := strings.Cut(mid, "*")
+		if part != "" {
+			i := strings.Index(rest, part)
+			if i < 0 {
+				return false
+			}
+			rest = rest[i+len(part):]
 		}
-		rest = rest[i+len(part):]
+		if !hasStar {
+			return true
+		}
+		mid = after
 	}
-	return true
 }
 
 // Capture returns the text that the single '*' of pattern matches in name.
