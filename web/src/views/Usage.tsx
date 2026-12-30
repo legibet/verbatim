@@ -2,8 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import uPlot from "uplot"
 import "uplot/dist/uPlot.min.css"
 import { isConfigView, isObject, isUsageView, useApi, type Aggregate, type UsageView } from "@/api"
-import { Dash, ErrorLine, FilterSelect, RangePicker, SectionTitle, cacheHit } from "@/common"
-import { Skeleton } from "@/components/ui/skeleton"
+import { Dash, ErrorLine, FilterSelect, Loading, RangePicker, SectionTitle, cacheHit } from "@/common"
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { fmtInt, fmtPct, fmtUSD, query, rangeParams, type TimeRange } from "@/format"
 import { cn } from "@/lib/utils"
@@ -22,7 +21,7 @@ export function Usage() {
   const [protocol, setProtocol] = useState("")
   const [provider, setProvider] = useState("")
   const params = useMemo(() => rangeParams(range), [range])
-  const { data, error, loading, reload } = useApi(`usage${query({ ...params, by, protocol, provider })}`, isUsageView)
+  const { data, error, reload } = useApi(`usage${query({ ...params, by, protocol, provider })}`, isUsageView)
   const config = useApi("config", isConfigView)
   const providerNames = config.data && isObject(config.data.providers) ? Object.keys(config.data.providers).sort() : []
 
@@ -60,7 +59,7 @@ export function Usage() {
       {error ? (
         <ErrorLine error={error} onRetry={reload} />
       ) : !data ? (
-        <Skeleton className={cn("h-20 w-full", !loading && "hidden")} />
+        <Loading />
       ) : (
         <>
           <Totals t={data.total} />
@@ -284,6 +283,7 @@ function DayChart({
   fmt: (v: number) => string
   known?: (a: Aggregate) => boolean
 }) {
+  const height = 176
   const el = useRef<HTMLDivElement>(null)
   const dark = useDark()
   const [hover, setHover] = useState<number | null>(null)
@@ -308,7 +308,6 @@ function DayChart({
       font: `11px ${v("--font-mono") || "monospace"}`,
     }
     const xs = keys.map((k) => Date.parse(k) / 1000)
-    const height = 176
     const plot = new uPlot(
       {
         width: node.clientWidth,
@@ -368,7 +367,7 @@ function DayChart({
           )}
         </span>
       </div>
-      <div ref={el} className="w-full" />
+      <div ref={el} className="w-full" style={{ height }} />
     </section>
   )
 }

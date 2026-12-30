@@ -255,7 +255,6 @@ async function requestJSON<T>(path: string, guard: (v: unknown) => v is T, init:
 export function useApi<T>(path: string, guard: (v: unknown) => v is T, pollMs?: number) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<Error | null>(null)
-  const [loading, setLoading] = useState(false)
   const version = useKeyVersion()
   const guardRef = useRef(guard)
   const [tick, setTick] = useState(0)
@@ -264,25 +263,22 @@ export function useApi<T>(path: string, guard: (v: unknown) => v is T, pollMs?: 
   useEffect(() => {
     const ctl = new AbortController()
     let timer: number | undefined
-    const run = async (first: boolean) => {
-      if (first) setLoading(true)
+    const run = async () => {
       try {
         setData(await getJSON(path, guardRef.current, ctl.signal))
         setError(null)
       } catch (e) {
         if (ctl.signal.aborted) return
         setError(e instanceof Error ? e : new Error(String(e)))
-      } finally {
-        if (!ctl.signal.aborted) setLoading(false)
       }
-      if (pollMs && !ctl.signal.aborted) timer = window.setTimeout(() => void run(false), pollMs)
+      if (pollMs && !ctl.signal.aborted) timer = window.setTimeout(run, pollMs)
     }
-    void run(true)
+    void run()
     return () => {
       ctl.abort()
       window.clearTimeout(timer)
     }
   }, [path, pollMs, version, tick])
 
-  return { data, error, loading, reload }
+  return { data, error, reload }
 }

@@ -17,7 +17,7 @@ When `server.api_key` is set, the UI asks for it once and sends it as a bearer t
 
 ## Style
 
-The UI follows the system light or dark theme. Backgrounds, text, rules, and charts use black, white, and neutral grays. Color is reserved for state, such as failover, an open breaker, or a moved pin. Status dots sit beside the status code or label.
+The UI follows the system light or dark theme. Backgrounds, text, rules, and charts use black, white, and neutral grays. Color is reserved for state, such as failover, an open breaker, or a moved pin. Status dots sit beside the status code or label. To avoid a flash when switching tabs, views show a loading message only after 150 ms and display data as soon as it arrives.
 
 Dense tables use right-aligned, monospaced numbers. On narrow screens, tables scroll horizontally and the Requests toolbar groups secondary filters under **Filters**, with a count of active filters. Time, client model, and status come first so they stay in view as long as possible. Details open in a drawer or an expanded row.
 

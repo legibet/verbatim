@@ -10,11 +10,10 @@ import {
   useKeyVersion,
   type RequestRow,
 } from "@/api"
-import { Dash, ErrorLine, FilterSelect, Mark, RangePicker, SearchInput, cacheHit, outputSpeed, requestState } from "@/common"
+import { Dash, ErrorLine, FilterSelect, Loading, Mark, RangePicker, SearchInput, cacheHit, outputSpeed, requestState } from "@/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent } from "@/components/ui/sheet"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { fmtClock, fmtDate, fmtDateTime, fmtInt, fmtPct, fmtSeconds, fmtUSD, query, rangeParams, type TimeRange } from "@/format"
@@ -294,17 +293,12 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
               </TableRow>
             </TableHeader>
             <TableBody>
-              {loading && rows.length === 0
-                ? Array.from({ length: 8 }, (_, i) => (
-                    <TableRow key={i}>
-                      <TableCell colSpan={COLUMNS}>
-                        <Skeleton className="h-3.5 w-full" />
-                      </TableCell>
-                    </TableRow>
-                  ))
-                : rows.map((r) => <Row key={r.id} r={r} selected={r.id === openId} arrived={arrived.has(r.id)} />)}
+              {rows.map((r) => (
+                <Row key={r.id} r={r} selected={r.id === openId} arrived={arrived.has(r.id)} />
+              ))}
             </TableBody>
           </Table>
+          {loading && rows.length === 0 && <Loading />}
           {!loading && rows.length === 0 && (
             <p className="sticky left-0 px-4 py-10 text-center text-muted-foreground">
               No requests in this range{filtered ? " match these filters" : ""}.
@@ -351,8 +345,6 @@ export function Requests({ active, openId }: { active: boolean; openId: number |
     </div>
   )
 }
-
-const COLUMNS = 13
 
 function Unit({ children }: { children: string }) {
   return <span className="font-normal text-muted-foreground">{children}</span>

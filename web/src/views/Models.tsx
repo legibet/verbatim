@@ -11,10 +11,9 @@ import {
   type PricingSync,
   type TargetPrice,
 } from "@/api"
-import { Dash, ErrorLine, Mark, SearchInput } from "@/common"
+import { Dash, ErrorLine, Loading, Mark, SearchInput } from "@/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
 import { DetailTable, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { fmtInt, fmtPrice } from "@/format"
@@ -65,13 +64,7 @@ export function Models() {
     })
 
   if (error) return <ErrorLine error={error} onRetry={reload} />
-  if (!data)
-    return (
-      <div className="space-y-3 pt-6">
-        <Skeleton className="h-4 w-full max-w-80" />
-        <Skeleton className="h-40 w-full" />
-      </div>
-    )
+  if (!data) return <Loading />
 
   const q = filter.trim().toLowerCase()
   const shown = q

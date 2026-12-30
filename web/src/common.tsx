@@ -68,6 +68,15 @@ export function cacheHit(input: number | null, read: number | null, write: numbe
 
 export const pinTone = (state: string): Tone => (state === "moved" ? "info" : "none")
 
+// Delay only the indicator so fast tab switches never flash a placeholder.
+export function Loading() {
+  return (
+    <p role="status" className="py-6 text-center text-xs text-muted-foreground transition-opacity delay-150 duration-0 starting:opacity-0">
+      Loading…
+    </p>
+  )
+}
+
 export function ErrorLine({ error, onRetry }: { error: Error; onRetry?: () => void }) {
   if (error instanceof AuthError) return <KeyPrompt />
   return (

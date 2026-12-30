@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react"
 import { ChevronRightIcon, RefreshCwIcon } from "lucide-react"
 import { isConfigReload, isConfigView, isProvidersView, postJSON, useApi, type ConfigReload, type EndpointView } from "@/api"
-import { Dash, ErrorLine, Mark, SectionTitle } from "@/common"
+import { Dash, ErrorLine, Loading, Mark, SectionTitle } from "@/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { fmtAge, fmtClock, fmtInt } from "@/format"
@@ -15,13 +14,7 @@ export function Providers() {
   const now = useNow(data?.endpoints.some((e) => e.breaker.open_until) ?? false)
 
   if (error) return <ErrorLine error={error} onRetry={reload} />
-  if (!data)
-    return (
-      <div className="space-y-3 pt-6">
-        <Skeleton className="h-4 w-full max-w-80" />
-        <Skeleton className="h-40 w-full" />
-      </div>
-    )
+  if (!data) return <Loading />
 
   return (
     <div className="space-y-8 pt-5 pb-10">

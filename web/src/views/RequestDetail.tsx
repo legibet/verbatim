@@ -12,10 +12,9 @@ import {
   type RequestRow,
   type Routing,
 } from "@/api"
-import { CopyButton, Dash, ErrorLine, Mark, cacheHit, outputSpeed, pinTone, requestState } from "@/common"
+import { CopyButton, Dash, ErrorLine, Loading, Mark, cacheHit, outputSpeed, pinTone, requestState } from "@/common"
 import { Badge } from "@/components/ui/badge"
 import { SheetTitle } from "@/components/ui/sheet"
-import { Skeleton } from "@/components/ui/skeleton"
 import { DetailTable } from "@/components/ui/table"
 import { fmtDateTime, fmtDuration, fmtInt, fmtPct, fmtPrice } from "@/format"
 import { cn } from "@/lib/utils"
@@ -31,12 +30,10 @@ export function RequestDetail({ id }: { id: number }) {
     )
   if (!r || r.id !== id)
     return (
-      <div className="space-y-3 px-6 pt-6 [&>*]:max-w-full">
+      <>
         <SheetTitle className="sr-only">Request {id}</SheetTitle>
-        <Skeleton className="h-4 w-40" />
-        <Skeleton className="h-6 w-72" />
-        <Skeleton className="h-4 w-96" />
-      </div>
+        <Loading />
+      </>
     )
 
   const state = requestState(r)
