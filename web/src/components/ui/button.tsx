@@ -4,14 +4,14 @@ import { cn } from "@/lib/utils"
 
 // Every button acknowledges the press with a small scale-down.
 const buttonVariants = cva(
-  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-sm text-[12.5px] font-medium whitespace-nowrap transition-[background-color,color,border-color,scale] duration-150 ease-out outline-none select-none active:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
+  "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-sm text-[13px] font-medium whitespace-nowrap motion-safe:transition-[scale] duration-100 ease-out outline-none select-none motion-safe:active:not-focus-visible:scale-[0.97] focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3.5",
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground [@media(hover:hover)]:hover:bg-primary/85",
+        default: "bg-primary text-primary-foreground hover:bg-primary/85",
         outline:
-          "border border-input bg-background text-foreground [@media(hover:hover)]:hover:bg-muted",
-        ghost: "text-muted-foreground [@media(hover:hover)]:hover:bg-muted [@media(hover:hover)]:hover:text-foreground",
+          "border border-input bg-background text-foreground shadow-xs hover:border-faint hover:bg-surface",
+        ghost: "text-muted-foreground hover:bg-muted hover:text-foreground",
       },
       size: {
         default: "h-8 px-3",

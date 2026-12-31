@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from "react"
-import { CheckIcon, CopyIcon } from "lucide-react"
+import { CheckIcon, Clock3Icon, CopyIcon, SearchIcon } from "lucide-react"
 import { AuthError, getKey, setKey, type RequestRow } from "@/api"
 import { RANGES, type RangeId, type TimeRange } from "@/format"
 import { Button } from "@/components/ui/button"
@@ -20,11 +20,11 @@ const toneBg: Record<Tone, string> = {
   none: "bg-faint",
 }
 
-// Mark is the one place color carries meaning: a small square before a label.
+// Mark is the one place color carries meaning: a small dot before a label.
 export function Mark({ tone, children, className }: { tone: Tone; children?: ReactNode; className?: string }) {
   return (
     <span className={cn("inline-flex items-baseline gap-1.5 whitespace-nowrap", className)}>
-      <span aria-hidden className={cn("size-2 shrink-0 self-center rounded-[2px]", toneBg[tone])} />
+      <span aria-hidden className={cn("size-[7px] shrink-0 self-center rounded-full", toneBg[tone])} />
       {children}
     </span>
   )
@@ -68,11 +68,20 @@ export function cacheHit(input: number | null, read: number | null, write: numbe
 
 export const pinTone = (state: string): Tone => (state === "moved" ? "info" : "none")
 
+// Delay only the indicator so fast tab switches never flash a placeholder.
+export function Loading() {
+  return (
+    <p role="status" className="py-6 text-center text-xs text-muted-foreground transition-opacity delay-150 duration-0 starting:opacity-0">
+      Loading…
+    </p>
+  )
+}
+
 export function ErrorLine({ error, onRetry }: { error: Error; onRetry?: () => void }) {
   if (error instanceof AuthError) return <KeyPrompt />
   return (
-    <div className="flex items-center gap-3 py-6 text-err-ink">
-      <Mark tone="err">Could not load: {error.message}</Mark>
+    <div className="flex flex-wrap items-center gap-3 py-6 text-err-ink">
+      <Mark tone="err" className="wrap-anywhere whitespace-normal">Could not load: {error.message}</Mark>
       {onRetry && (
         <Button variant="outline" size="sm" onClick={onRetry}>
           Retry
@@ -106,7 +115,7 @@ export function KeyPrompt() {
         type="password"
         autoComplete="current-password"
         autoFocus
-        className="w-72"
+        className="w-72 max-w-full"
         placeholder="API key"
         value={value}
         onChange={(e) => setValue(e.target.value)}
@@ -143,31 +152,36 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   )
 }
 
+export function SearchInput({ className, ...props }: React.ComponentProps<typeof Input>) {
+  return (
+    <div className={cn("relative", className)}>
+      <SearchIcon aria-hidden className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
+      <Input type="search" className="pl-8" {...props} />
+    </div>
+  )
+}
+
 // FilterSelect is a labeled select whose first option means "no filter".
 export function FilterSelect({
   label,
   value,
   onChange,
   options,
-  anyLabel = "Any",
-  className,
 }: {
   label: string
   value: string
   onChange: (v: string) => void
   options: readonly (string | { value: string; label: string })[]
-  anyLabel?: string
-  className?: string
 }) {
   const active = value !== ""
   return (
     <Select value={value || "__any"} onValueChange={(v) => onChange(v === "__any" ? "" : v)}>
-      <SelectTrigger aria-label={label} className={cn("gap-1.5", active && "border-ring/60", className)}>
-        <span className="text-muted-foreground">{label}</span>
-        <SelectValue />
+      <SelectTrigger aria-label={label} className={cn(active && "border-border bg-surface")}>
+        <span className={cn(active && "text-muted-foreground")}>{label}</span>
+        {active && <SelectValue />}
       </SelectTrigger>
       <SelectContent>
-        <SelectItem value="__any">{anyLabel}</SelectItem>
+        <SelectItem value="__any">Any</SelectItem>
         {options.map((o) => {
           const { value: v, label: l } = typeof o === "string" ? { value: o, label: o } : o
           return (
@@ -193,8 +207,8 @@ export function RangePicker({
   return (
     <>
       <Select value={value.id} onValueChange={(id) => onChange({ ...value, id: id as RangeId })}>
-        <SelectTrigger aria-label="Time range" className="gap-1.5">
-          <span className="text-muted-foreground">Range</span>
+        <SelectTrigger aria-label="Time range" className="border-input px-2.5 shadow-xs">
+          <Clock3Icon aria-hidden className="size-3.5" />
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -206,19 +220,20 @@ export function RangePicker({
         </SelectContent>
       </Select>
       {value.id === "custom" && (
-        <span className="inline-flex items-center gap-1.5">
+        <span className="inline-grid max-w-full grid-cols-[auto_minmax(0,1fr)] items-center gap-1.5 max-sm:order-last max-sm:w-full sm:flex sm:flex-wrap">
+          <span className="text-muted-foreground sm:hidden">From</span>
           <Input
             type="datetime-local"
             aria-label="From"
-            className="num w-auto"
+            className="num w-auto max-w-full"
             value={value.from}
             onChange={(e) => onChange({ ...value, from: e.target.value })}
           />
-          <span className="text-muted-foreground">to</span>
+          <span className="text-muted-foreground max-sm:capitalize">to</span>
           <Input
             type="datetime-local"
             aria-label="To"
-            className="num w-auto"
+            className="num w-auto max-w-full"
             value={value.to}
             onChange={(e) => onChange({ ...value, to: e.target.value })}
           />
@@ -228,34 +243,10 @@ export function RangePicker({
   )
 }
 
-export function ToggleButton({
-  pressed,
-  onChange,
-  disabled,
-  children,
-}: {
-  pressed: boolean
-  onChange: (v: boolean) => void
-  disabled?: boolean
-  children: ReactNode
-}) {
-  return (
-    <Button
-      variant="outline"
-      aria-pressed={pressed}
-      disabled={disabled}
-      onClick={() => onChange(!pressed)}
-      className="aria-pressed:border-foreground/40 aria-pressed:bg-muted"
-    >
-      {children}
-    </Button>
-  )
-}
-
 export function SectionTitle({ children, aside }: { children: ReactNode; aside?: ReactNode }) {
   return (
-    <div className="mb-2.5 flex items-baseline justify-between gap-4">
-      <h2 className="text-[13px] font-semibold tracking-[-0.003em]">{children}</h2>
+    <div className="mb-3 flex items-center justify-between gap-3">
+      <h2 className="text-[15px] font-semibold tracking-tight">{children}</h2>
       {aside && <div className="text-muted-foreground">{aside}</div>}
     </div>
   )
