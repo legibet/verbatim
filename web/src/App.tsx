@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react"
+import { Activity, useEffect, useState } from "react"
+import { ArrowLeftRightIcon, BoxIcon, ChartColumnIcon, KeyRoundIcon, ServerIcon, type LucideIcon } from "lucide-react"
+import logo from "@/verbatim.svg"
 import { getKey, setKey, useKeyVersion } from "@/api"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
@@ -30,84 +32,77 @@ function useRoute(): Route {
   return route
 }
 
-const NAV: { view: View; label: string }[] = [
-  { view: "requests", label: "Requests" },
-  { view: "usage", label: "Usage" },
-  { view: "models", label: "Models" },
-  { view: "providers", label: "Providers" },
+const NAV: { view: View; label: string; icon: LucideIcon }[] = [
+  { view: "requests", label: "Requests", icon: ArrowLeftRightIcon },
+  { view: "usage", label: "Usage", icon: ChartColumnIcon },
+  { view: "models", label: "Models", icon: BoxIcon },
+  { view: "providers", label: "Providers", icon: ServerIcon },
 ]
 
 export function App() {
   const route = useRoute()
-  useKeyVersion() // re-render the footer when the key changes
-  const hasKey = getKey() !== null
+  const keyVersion = useKeyVersion()
+  const forgetKey = getKey() !== null && (
+    <button
+      type="button"
+      className="flex h-10 cursor-pointer items-center gap-2 text-xs text-muted-foreground hover:text-foreground"
+      onClick={() => setKey(null)}
+    >
+      <KeyRoundIcon aria-hidden className="size-3.5" />
+      Forget API key
+    </button>
+  )
 
   return (
     <TooltipProvider delayDuration={250}>
       <div className="flex h-dvh flex-col">
         <header className="shrink-0 border-b">
-          <div className="mx-auto flex h-12 max-w-[1600px] items-center gap-4 px-6 sm:gap-8">
-            <a href="#/requests" className="font-mono text-[13px] font-medium tracking-tight">
-              verbatim
+          <div className="mx-auto flex h-14 max-w-[1600px] items-center gap-2.5 px-3 sm:gap-8 sm:px-6">
+            <a href="#/requests" aria-label="verbatim" className="flex items-center gap-2">
+              <img src={logo} alt="" className="w-6 sm:w-7" />
+              <span className="hidden text-[18px] font-bold tracking-[-0.045em] sm:inline">verbatim</span>
             </a>
-            <nav className="flex h-full items-stretch gap-1" aria-label="Views">
-              {NAV.map((n) => (
+            <nav className="flex h-full flex-1 items-stretch justify-between text-xs min-[360px]:text-[13px] sm:justify-start sm:gap-6" aria-label="Views">
+              {NAV.map(({ view, label, icon: Icon }) => (
                 <a
-                  key={n.view}
-                  href={`#/${n.view}`}
-                  aria-current={route.view === n.view ? "page" : undefined}
-                  className={cn(
-                    "relative flex items-center px-0.5 text-muted-foreground outline-none focus-visible:text-foreground focus-visible:underline sm:px-2.5 [@media(hover:hover)]:hover:text-foreground",
-                    "aria-[current=page]:font-medium aria-[current=page]:text-foreground aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-0.5 aria-[current=page]:after:-bottom-px aria-[current=page]:after:h-px aria-[current=page]:after:bg-foreground sm:aria-[current=page]:after:inset-x-2.5",
-                  )}
+                  key={view}
+                  href={`#/${view}`}
+                  aria-current={route.view === view ? "page" : undefined}
+                  className="relative flex items-center gap-2 font-medium text-muted-foreground outline-offset-[-2px] hover:text-foreground aria-[current=page]:text-foreground aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-0 aria-[current=page]:after:-bottom-px aria-[current=page]:after:h-0.5 aria-[current=page]:after:bg-foreground"
                 >
-                  {n.label}
+                  <Icon aria-hidden className="hidden size-4 sm:block" strokeWidth={1.75} />
+                  {label}
                 </a>
               ))}
             </nav>
+            {forgetKey && <div className="hidden md:block">{forgetKey}</div>}
           </div>
         </header>
 
-        <main className="min-h-0 flex-1">
-          <div className={cn("mx-auto h-full max-w-[1600px] px-6", route.view !== "requests" && "hidden")}>
-            <Requests active={route.view === "requests"} openId={route.id} />
-          </div>
-          {route.view === "usage" && (
-            <div className="h-full overflow-y-auto">
-              <div className="mx-auto max-w-[1600px] px-6">
-                <Usage />
-              </div>
-            </div>
-          )}
-          {route.view === "models" && (
-            <div className="h-full overflow-y-auto">
-              <div className="mx-auto max-w-[1600px] px-6">
-                <Models />
-              </div>
-            </div>
-          )}
-          {route.view === "providers" && (
-            <div className="h-full overflow-y-auto">
-              <div className="mx-auto max-w-[1600px] px-6">
-                <Providers />
-              </div>
-            </div>
-          )}
+        <main key={keyVersion} className="min-h-0 flex-1">
+          {/* Activity retains the view but stops its effects, including polling, until it is visible again. */}
+          {NAV.map(({ view }) => {
+            const active = route.view === view
+            return (
+              <Activity key={view} mode={active ? "visible" : "hidden"}>
+                <div
+                  className={cn(
+                    "h-full",
+                    view !== "requests" && "overflow-y-auto [scrollbar-gutter:stable] min-[1600px]:[scrollbar-gutter:stable_both-edges]",
+                  )}
+                >
+                  <div className="mx-auto h-full max-w-[1600px] px-3 sm:px-6">
+                    {view === "requests" && <Requests active={active} openId={route.id} />}
+                    {view === "usage" && <Usage active={active} />}
+                    {view === "models" && <Models />}
+                    {view === "providers" && <Providers />}
+                  </div>
+                </div>
+              </Activity>
+            )
+          })}
         </main>
-
-        {hasKey && (
-          <footer className="shrink-0 border-t">
-            <div className="mx-auto flex h-8 max-w-[1600px] items-center justify-end px-6 text-[11.5px] text-muted-foreground">
-              <button
-                type="button"
-                className="cursor-pointer underline-offset-4 outline-none transition-[scale] duration-150 active:scale-[0.97] focus-visible:underline [@media(hover:hover)]:hover:text-foreground [@media(hover:hover)]:hover:underline"
-                onClick={() => setKey(null)}
-              >
-                Forget API key
-              </button>
-            </div>
-          </footer>
-        )}
+        {forgetKey && <footer className="flex justify-end border-t px-3 md:hidden">{forgetKey}</footer>}
       </div>
     </TooltipProvider>
   )

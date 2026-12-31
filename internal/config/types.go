@@ -27,7 +27,7 @@ type Config struct {
 type Server struct {
 	Listen        string   `yaml:"listen" json:"listen"`                 // default 127.0.0.1:8080
 	APIKey        string   `yaml:"api_key" json:"api_key"`               // optional on loopback
-	MaxBodyBytes  int64    `yaml:"max_body_bytes" json:"max_body_bytes"` // default 32 MiB
+	MaxBodyBytes  int64    `yaml:"max_body_bytes" json:"max_body_bytes"` // default 128 MiB
 	MaxInflight   int      `yaml:"max_inflight" json:"max_inflight"`     // default 64
 	HeaderTimeout Duration `yaml:"header_timeout" json:"header_timeout"` // default 60s
 	IdleTimeout   Duration `yaml:"idle_timeout" json:"idle_timeout"`     // default 120s
