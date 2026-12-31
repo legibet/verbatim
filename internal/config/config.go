@@ -107,7 +107,7 @@ func defaults() *Config {
 	return &Config{
 		Server: Server{
 			Listen:        "127.0.0.1:8080",
-			MaxBodyBytes:  32 << 20,
+			MaxBodyBytes:  128 << 20,
 			MaxInflight:   64,
 			HeaderTimeout: Duration(60 * time.Second),
 			IdleTimeout:   Duration(120 * time.Second),
