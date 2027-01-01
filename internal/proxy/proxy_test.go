@@ -1970,3 +1970,263 @@ routes:
 		t.Fatalf("owner without the endpoint: got %d %v, a %d, b %d", res.status, res.header, a.count(), b.count())
 	}
 }
+
+type countingReadCloser struct {
+	r     io.Reader
+	reads atomic.Int64
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.reads.Add(int64(n))
+	return n, err
+}
+
+func (c *countingReadCloser) Close() error { return nil }
+
+type errAfterReader struct {
+	data []byte
+	err  error
+}
+
+func (e *errAfterReader) Read(p []byte) (int, error) {
+	if len(e.data) > 0 {
+		n := copy(p, e.data)
+		e.data = e.data[n:]
+		return n, nil
+	}
+	return 0, e.err
+}
+
+func TestOversizedContentLengthRejectedEarly(t *testing.T) {
+	t.Run("reads zero bytes and logs gateway_error", func(t *testing.T) {
+		up := newUpstream(t, reply(200, `{}`))
+		g := newGateway(t, "server:\n  max_body_bytes: 64\nproviders:\n"+prov("a", "chat", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+		body := &countingReadCloser{r: strings.NewReader(strings.Repeat("x", 1024))}
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/v1/chat/completions", body)
+		req.ContentLength = 1024
+		rec := httptest.NewRecorder()
+
+		g.h.ServeHTTP(rec, req)
+
+		if rec.Code != http.StatusRequestEntityTooLarge || rec.Header().Get("X-Verbatim-Error") != "body_too_large" || gjson.Get(rec.Body.String(), "error.code").Str != "body_too_large" {
+			t.Fatalf("got %d %v %s", rec.Code, rec.Header(), rec.Body.String())
+		}
+		if got := body.reads.Load(); got != 0 {
+			t.Errorf("read %d bytes from r.Body, want 0", got)
+		}
+		if up.count() != 0 {
+			t.Errorf("upstream called %d times, want 0", up.count())
+		}
+		row := g.row(t, rec.Header().Get("X-Verbatim-Request-Id"))
+		if row.Outcome != outcomeGatewayError || row.Status != http.StatusRequestEntityTooLarge || !strings.HasPrefix(deref(row.Error).(string), "body_too_large: ") {
+			t.Errorf("row = %+v", row)
+		}
+	})
+
+	t.Run("returns 413 instead of 503 when inflight slots are full", func(t *testing.T) {
+		release := make(chan struct{})
+		up := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+			<-release
+			reply(200, `{}`)(w, r)
+		})
+		g := newGateway(t, "server:\n  max_inflight: 1\n  max_body_bytes: 64\nproviders:\n"+prov("a", "chat", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+		t.Cleanup(func() { close(release) })
+		go g.post(t, "/v1/chat/completions", `{"model":"m"}`)
+		for up.count() == 0 {
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		res := g.post(t, "/v1/chat/completions", `{"model":"m","pad":"`+strings.Repeat("x", 100)+`"}`)
+		if res.status != http.StatusRequestEntityTooLarge || res.header.Get("X-Verbatim-Error") != "body_too_large" {
+			t.Fatalf("got %d %v %s, want 413 body_too_large", res.status, res.header, res.body)
+		}
+		row := g.row(t, res.rid)
+		if row.Outcome != outcomeGatewayError || row.Status != http.StatusRequestEntityTooLarge {
+			t.Errorf("row = %+v", row)
+		}
+	})
+
+	t.Run("subsequent keep-alive requests stay in sync", func(t *testing.T) {
+		up := newUpstream(t, reply(200, `{}`))
+		g := newGateway(t, "server:\n  max_body_bytes: 64\nproviders:\n"+prov("a", "chat", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+		client := g.Client()
+		for _, oversizedLen := range []int{200, 512 << 10} {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, g.URL+"/v1/chat/completions", strings.NewReader(strings.Repeat("x", oversizedLen)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("oversized (%d bytes) request failed: %v", oversizedLen, err)
+			}
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusRequestEntityTooLarge || resp.Header.Get("X-Verbatim-Error") != "body_too_large" {
+				t.Fatalf("oversized (%d bytes): got %d %v", oversizedLen, resp.StatusCode, resp.Header)
+			}
+
+			okReq, err := http.NewRequestWithContext(t.Context(), http.MethodPost, g.URL+"/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			okResp, err := client.Do(okReq)
+			if err != nil {
+				t.Fatalf("follow-up after %d-byte 413 failed: %v", oversizedLen, err)
+			}
+			body, err := io.ReadAll(okResp.Body)
+			okResp.Body.Close()
+			if err != nil || okResp.StatusCode != http.StatusOK || string(body) != `{}` {
+				t.Fatalf("follow-up after %d-byte 413: status=%d body=%q err=%v", oversizedLen, okResp.StatusCode, body, err)
+			}
+		}
+	})
+}
+
+func TestReadRequestBody(t *testing.T) {
+	t.Run("exact small Content-Length", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("a"), 128)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(payload))
+		req.ContentLength = int64(len(payload))
+
+		got, err := readRequestBody(httptest.NewRecorder(), req, 1<<20)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("body mismatch: got %d bytes, want %d", len(got), len(payload))
+		}
+		if cap(got) != len(payload)+1 {
+			t.Errorf("cap = %d, want %d", cap(got), len(payload)+1)
+		}
+	})
+
+	t.Run("exact large Content-Length", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("b"), 256<<10)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(payload))
+		req.ContentLength = int64(len(payload))
+
+		got, err := readRequestBody(httptest.NewRecorder(), req, 1<<20)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("body mismatch: got %d bytes, want %d", len(got), len(payload))
+		}
+		if cap(got) != len(payload)+1 {
+			t.Errorf("cap = %d, want %d", cap(got), len(payload)+1)
+		}
+	})
+
+	t.Run("chunked within limit", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("c"), 80<<10)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(payload))
+		req.ContentLength = -1
+
+		got, err := readRequestBody(httptest.NewRecorder(), req, 1<<20)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("body mismatch: got %d bytes, want %d", len(got), len(payload))
+		}
+	})
+
+	t.Run("chunked above limit", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("d"), 1025)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(payload))
+		req.ContentLength = -1
+
+		_, err := readRequestBody(httptest.NewRecorder(), req, 1024)
+		if _, ok := errors.AsType[*http.MaxBytesError](err); !ok {
+			t.Fatalf("err = %v, want *http.MaxBytesError", err)
+		}
+	})
+
+	t.Run("spoofed large Content-Length with short body", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("e"), 1024)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(payload))
+		req.ContentLength = 16 << 20
+
+		got, err := readRequestBody(httptest.NewRecorder(), req, 32<<20)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("body mismatch: got %d bytes, want %d", len(got), len(payload))
+		}
+		if cap(got) > bodyReadProbeBytes {
+			t.Errorf("cap = %d, want <= %d (must not allocate declared Content-Length)", cap(got), bodyReadProbeBytes)
+		}
+	})
+
+	t.Run("spoofed large Content-Length with aborted body", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("f"), 1024)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", &errAfterReader{data: payload, err: io.ErrUnexpectedEOF})
+		req.ContentLength = 16 << 20
+
+		got, err := readRequestBody(httptest.NewRecorder(), req, 32<<20)
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("err = %v, want io.ErrUnexpectedEOF", err)
+		}
+		if cap(got) > bodyReadProbeBytes {
+			t.Errorf("cap = %d, want <= %d (must not allocate declared Content-Length)", cap(got), bodyReadProbeBytes)
+		}
+	})
+
+	t.Run("misdeclared small Content-Length within limit", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("g"), 128)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(payload))
+		req.ContentLength = 16
+
+		got, err := readRequestBody(httptest.NewRecorder(), req, 256)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !bytes.Equal(got, payload) {
+			t.Fatalf("body mismatch: got %d bytes, want %d", len(got), len(payload))
+		}
+	})
+
+	t.Run("misdeclared small Content-Length above limit", func(t *testing.T) {
+		payload := bytes.Repeat([]byte("h"), 300)
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", bytes.NewReader(payload))
+		req.ContentLength = 16
+
+		_, err := readRequestBody(httptest.NewRecorder(), req, 256)
+		if _, ok := errors.AsType[*http.MaxBytesError](err); !ok {
+			t.Fatalf("err = %v, want *http.MaxBytesError", err)
+		}
+	})
+}
+
+func BenchmarkReadRequestBody(b *testing.B) {
+	payload := bytes.Repeat([]byte("x"), 8<<20)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(payload)))
+	for b.Loop() {
+		req := &http.Request{
+			Body:          io.NopCloser(bytes.NewReader(payload)),
+			ContentLength: int64(len(payload)),
+		}
+		got, err := readRequestBody(nil, req, 128<<20)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(got) != len(payload) {
+			b.Fatalf("len = %d, want %d", len(got), len(payload))
+		}
+	}
+}
