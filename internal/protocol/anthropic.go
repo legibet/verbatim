@@ -61,7 +61,7 @@ func (anthropicProtocol) ContinuationRef([]byte) (string, bool) { return "", fal
 // NewUsageParser ignores stream for count_tokens, which never streams.
 func (anthropicProtocol) NewUsageParser(op Operation, stream bool) UsageParser {
 	if op == CountTokens {
-		return newUsageParser(false, observeAnthropicCount)
+		return newUsageParser(false, observeInputTokensCount)
 	}
 	return newUsageParser(stream, observeAnthropic)
 }
@@ -125,8 +125,9 @@ func mergeAnthropicUsage(st *usageState, u gjson.Result) {
 	st.ok = true
 }
 
-// observeAnthropicCount reads a count_tokens response: {"input_tokens": n}.
-func observeAnthropicCount(st *usageState, _ string, obj gjson.Result) {
+// observeInputTokensCount reads an Anthropic count_tokens or Responses
+// input_tokens response: {"input_tokens": n}.
+func observeInputTokensCount(st *usageState, _ string, obj gjson.Result) {
 	if obj.Get("input_tokens").Type != gjson.Number {
 		return
 	}

@@ -479,6 +479,14 @@ func TestBodyUsage(t *testing.T) {
 			respID: "resp_67ccd3a9da748190baa7f1570fe91ac604becb25c45c1d41",
 		},
 		{
+			name: "responses count_tokens",
+			id:   Responses,
+			op:   CountTokens,
+			body: `{"object":"response.input_tokens","input_tokens":412}`,
+			want: "in=412 cr=- cw=- cw1h=- out=- rs=-",
+			raw:  `{"object":"response.input_tokens","input_tokens":412}`,
+		},
+		{
 			name:   "anthropic",
 			id:     Anthropic,
 			body:   `{"id":"msg_013Zva2CMHLNnXjNJJKqJ2EF","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"Hi!"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":21,"cache_creation_input_tokens":188,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":148,"ephemeral_1h_input_tokens":40},"output_tokens":393,"service_tier":"standard"}}`,
