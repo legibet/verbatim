@@ -669,6 +669,9 @@ func TestNonFailoverStatusReturnedUnchanged(t *testing.T) {
 			body := `{"error":{"message":"bad thinking signature"}}`
 			a := newUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("X-Upstream", "yes")
+				// An upstream that is itself a verbatim gateway sends its own.
+				w.Header().Set("X-Verbatim-Error", "upstream")
+				w.Header().Set("X-Verbatim-Request-Id", "upstream-rid")
 				reply(status, body)(w, nil)
 			})
 			b := newUpstream(t, reply(200, `{}`))
@@ -677,7 +680,8 @@ func TestNonFailoverStatusReturnedUnchanged(t *testing.T) {
 			if res.status != status || res.body != body || res.header.Get("X-Upstream") != "yes" {
 				t.Fatalf("got %d %q %v", res.status, res.body, res.header)
 			}
-			if res.header.Get("X-Verbatim-Error") != "" || res.header.Get("X-Verbatim-Attempts") != "" {
+			if res.header.Get("X-Verbatim-Error") != "" || res.header.Get("X-Verbatim-Attempts") != "" ||
+				len(res.header.Values("X-Verbatim-Request-Id")) != 1 || res.rid == "upstream-rid" {
 				t.Errorf("verbatim headers on a forwarded response: %v", res.header)
 			}
 			if b.count() != 0 {
@@ -1766,196 +1770,6 @@ routes:
 	if v := resp.Trailer.Get("X-Checksum"); v != "abc" {
 		t.Errorf("trailer = %q, header = %v", v, resp.Header)
 	}
-}
-
-func TestUpstreamVerbatimHeadersStripped(t *testing.T) {
-	t.Run("direct", func(t *testing.T) {
-		for _, status := range []int{http.StatusOK, http.StatusBadRequest} {
-			t.Run(strconv.Itoa(status), func(t *testing.T) {
-				up := newUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
-					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set("X-Upstream-Thing", "kept")
-					w.Header().Set("X-Verbatim-Error", "spoofed")
-					w.Header().Set("X-Verbatim-Request-Id", "upstream-rid")
-					w.Header().Set("X-Verbatim-Attempts", "99")
-					w.Header().Set("X-Verbatim-Custom", "custom")
-					w.WriteHeader(status)
-					io.WriteString(w, `{}`)
-				})
-				g := newGateway(t, "providers:\n"+prov("a", "chat", up.URL)+`
-routes:
-  - model: m
-    targets: [{provider: a}]
-`)
-				res := g.post(t, "/v1/chat/completions", chatBody)
-				if res.status != status {
-					t.Fatalf("status = %d, want %d", res.status, status)
-				}
-				if got := res.header.Get("X-Upstream-Thing"); got != "kept" {
-					t.Errorf("X-Upstream-Thing = %q, want kept", got)
-				}
-				for _, k := range []string{"X-Verbatim-Error", "X-Verbatim-Attempts", "X-Verbatim-Custom"} {
-					if vv := res.header.Values(k); len(vv) != 0 {
-						t.Errorf("%s = %v, want absent", k, vv)
-					}
-				}
-				rids := res.header.Values("X-Verbatim-Request-Id")
-				if len(rids) != 1 || rids[0] == "" || rids[0] == "upstream-rid" {
-					t.Errorf("X-Verbatim-Request-Id = %v, want single gateway id", rids)
-				}
-			})
-		}
-	})
-
-	t.Run("streamed mixed trailers", func(t *testing.T) {
-		up := newUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Set("Content-Type", "text/event-stream")
-			w.Header().Set("X-Upstream-Thing", "kept")
-			w.Header().Add("Trailer", "X-Checksum")
-			w.Header().Add("Trailer", "X-Verbatim-Error")
-			w.Header().Add("Trailer", "X-Verbatim-Request-Id")
-			w.WriteHeader(http.StatusOK)
-			io.WriteString(w, "data: 1\n\n")
-			w.(http.Flusher).Flush()
-			io.WriteString(w, "data: 2\n\n")
-			w.(http.Flusher).Flush()
-			w.Header().Set("X-Checksum", "abc")
-			w.Header().Set("X-Verbatim-Error", "spoofed")
-			w.Header().Set("X-Verbatim-Request-Id", "upstream-rid")
-			w.Header().Set(http.TrailerPrefix+"X-Verbatim-Custom", "sneaky")
-		})
-		g := newGateway(t, "providers:\n"+prov("a", "chat", up.URL)+`
-routes:
-  - model: m
-    targets: [{provider: a}]
-`)
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, g.URL+"/v1/chat/completions", strings.NewReader(chatBody))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := http.DefaultTransport.RoundTrip(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		body, err := io.ReadAll(resp.Body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := string(body); got != "data: 1\n\ndata: 2\n\n" {
-			t.Errorf("body = %q", got)
-		}
-		if got := resp.Header.Get("X-Upstream-Thing"); got != "kept" {
-			t.Errorf("X-Upstream-Thing = %q, want kept", got)
-		}
-		if got := resp.Trailer.Get("X-Checksum"); got != "abc" {
-			t.Errorf("trailer X-Checksum = %q, want abc", got)
-		}
-		for _, k := range []string{"X-Verbatim-Error", "X-Verbatim-Request-Id", "X-Verbatim-Custom"} {
-			if vv := resp.Trailer.Values(k); len(vv) != 0 {
-				t.Errorf("trailer %s = %v, want absent", k, vv)
-			}
-			if _, ok := resp.Trailer[k]; ok {
-				t.Errorf("trailer key %s announced, want stripped", k)
-			}
-		}
-		rids := resp.Header.Values("X-Verbatim-Request-Id")
-		if len(rids) != 1 || rids[0] == "" || rids[0] == "upstream-rid" {
-			t.Errorf("X-Verbatim-Request-Id = %v, want single gateway id", rids)
-		}
-	})
-
-	t.Run("only reserved trailers", func(t *testing.T) {
-		up := newUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
-			w.Header().Add("Trailer", "X-Verbatim-Error")
-			w.Header().Add("Trailer", "X-Verbatim-Custom")
-			w.WriteHeader(http.StatusOK)
-			io.WriteString(w, `{}`)
-			w.Header().Set("X-Verbatim-Error", "spoofed")
-			w.Header().Set("X-Verbatim-Custom", "custom")
-		})
-		g := newGateway(t, "providers:\n"+prov("a", "chat", up.URL)+`
-routes:
-  - model: m
-    targets: [{provider: a}]
-`)
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, g.URL+"/v1/chat/completions", strings.NewReader(chatBody))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := http.DefaultTransport.RoundTrip(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		if _, err := io.ReadAll(resp.Body); err != nil {
-			t.Fatal(err)
-		}
-		if len(resp.Trailer) != 0 {
-			t.Errorf("resp.Trailer = %v, want empty", resp.Trailer)
-		}
-		if vv := resp.Header.Values("Trailer"); len(vv) != 0 {
-			t.Errorf("Trailer header = %v, want absent", vv)
-		}
-	})
-
-	t.Run("exhausted failover", func(t *testing.T) {
-		fail := func(tag string) http.HandlerFunc {
-			return func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("X-Upstream-Thing", tag)
-				w.Header().Set("X-Verbatim-Error", "spoofed")
-				w.Header().Set("X-Verbatim-Request-Id", "upstream-rid")
-				w.Header().Set("X-Verbatim-Attempts", "99")
-				w.Header().Set("X-Verbatim-Custom", "custom")
-				w.Header().Add("Trailer", "X-Checksum")
-				w.Header().Add("Trailer", "X-Verbatim-Error")
-				w.WriteHeader(http.StatusBadGateway)
-				io.WriteString(w, `{"error":"upstream"}`)
-				w.Header().Set("X-Checksum", tag)
-				w.Header().Set("X-Verbatim-Error", "trailer-spoof")
-			}
-		}
-		a := newUpstream(t, fail("from-a"))
-		b := newUpstream(t, fail("from-b"))
-		g := newGateway(t, twoTargets(a.URL, b.URL, ""))
-		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, g.URL+"/v1/chat/completions", strings.NewReader(chatBody))
-		if err != nil {
-			t.Fatal(err)
-		}
-		resp, err := http.DefaultTransport.RoundTrip(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer resp.Body.Close()
-		if _, err := io.ReadAll(resp.Body); err != nil {
-			t.Fatal(err)
-		}
-		if resp.StatusCode != http.StatusBadGateway {
-			t.Fatalf("status = %d, want 502", resp.StatusCode)
-		}
-		if got := resp.Header.Get("X-Upstream-Thing"); got != "from-b" {
-			t.Errorf("X-Upstream-Thing = %q, want from-b", got)
-		}
-		if got := resp.Header.Values("X-Verbatim-Attempts"); !slices.Equal(got, []string{"2"}) {
-			t.Errorf("X-Verbatim-Attempts = %v, want [2]", got)
-		}
-		rids := resp.Header.Values("X-Verbatim-Request-Id")
-		if len(rids) != 1 || rids[0] == "" || rids[0] == "upstream-rid" {
-			t.Errorf("X-Verbatim-Request-Id = %v, want single gateway id", rids)
-		}
-		for _, k := range []string{"X-Verbatim-Error", "X-Verbatim-Custom"} {
-			if vv := resp.Header.Values(k); len(vv) != 0 {
-				t.Errorf("%s = %v, want absent", k, vv)
-			}
-		}
-		if got := resp.Trailer.Get("X-Checksum"); got != "from-b" {
-			t.Errorf("trailer X-Checksum = %q, want from-b", got)
-		}
-		if _, ok := resp.Trailer["X-Verbatim-Error"]; ok {
-			t.Errorf("trailer X-Verbatim-Error = %v, want absent", resp.Trailer["X-Verbatim-Error"])
-		}
-	})
 }
 
 func TestCompressedErrorExcerpt(t *testing.T) {

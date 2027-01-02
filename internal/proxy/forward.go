@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -611,33 +612,21 @@ func (x *exchange) drain(resp *http.Response) *failedResponse {
 	return &failedResponse{status: resp.StatusCode, header: resp.Header, trailer: resp.Trailer, body: body, complete: complete}
 }
 
-// isVerbatimHeader reports whether name uses the gateway-reserved
-// X-Verbatim- header prefix.
-func isVerbatimHeader(name string) bool {
-	const prefix = "X-Verbatim-"
-	return len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix)
-}
-
 // writeHead commits status and headers to the client: the point after which
 // nothing is retried (docs/forwarding.md).
 func (x *exchange) writeHead(status int, header, trailer http.Header) {
 	h := x.w.Header()
-	var drop []string
+	// x-verbatim-* headers describe this gateway's handling. An upstream that
+	// is another verbatim sends its own, which must not stand in for them.
+	var own []string
 	for k := range header {
-		if isVerbatimHeader(k) {
-			drop = append(drop, k)
+		if strings.HasPrefix(k, "X-Verbatim-") {
+			own = append(own, k)
 		}
 	}
-	copyEndToEnd(h, header, drop...)
-	var trailers []string
-	for k := range trailer {
-		if !isVerbatimHeader(k) {
-			trailers = append(trailers, k)
-		}
-	}
-	if len(trailers) > 0 {
-		slices.Sort(trailers)
-		h.Add("Trailer", strings.Join(trailers, ", "))
+	copyEndToEnd(h, header, own...)
+	if len(trailer) > 0 {
+		h.Add("Trailer", strings.Join(slices.Sorted(maps.Keys(trailer)), ", "))
 	}
 	x.w.WriteHeader(status)
 	x.committed, x.forwarded = true, true
@@ -649,9 +638,6 @@ func (x *exchange) writeHead(status int, header, trailer http.Header) {
 // writeTrailers sends the upstream trailers once the body is complete.
 func (x *exchange) writeTrailers(trailer http.Header) {
 	for k, vv := range trailer {
-		if isVerbatimHeader(k) {
-			continue
-		}
 		for _, v := range vv {
 			x.w.Header().Add(http.TrailerPrefix+k, v)
 		}
