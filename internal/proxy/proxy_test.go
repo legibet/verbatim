@@ -563,6 +563,49 @@ affinity:
 	}
 }
 
+// writeHook runs before each write of a response body.
+type writeHook struct {
+	*httptest.ResponseRecorder
+	before func()
+}
+
+func (w *writeHook) Write(b []byte) (int, error) {
+	w.before()
+	return w.ResponseRecorder.Write(b)
+}
+
+// With a Content-Length, the client has the whole body once its last byte
+// arrives, so the owner is recorded before that byte is written, even though
+// the gzip decoder holds the id until its input has ended.
+func TestGzipContentLengthOwnership(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	io.WriteString(zw, `{"id":"resp_gzcl","object":"response","status":"completed"}`)
+	zw.Close()
+	a := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.Itoa(gz.Len()))
+		w.Write(gz.Bytes())
+	})
+	g := newGateway(t, "providers:\n"+prov("a", "responses", a.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	w := &writeHook{ResponseRecorder: httptest.NewRecorder(), before: func() {
+		if _, _, ok, _ := g.store.Owner("resp_gzcl"); !ok {
+			t.Error("body written before its owner was recorded")
+		}
+	}}
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"m","input":"hi"}`))
+	req.Header.Set("Accept-Encoding", "gzip")
+	g.h.ServeHTTP(w, req)
+	if w.Code != 200 || w.Body.String() != gz.String() {
+		t.Fatalf("got %d %q", w.Code, w.Body)
+	}
+}
+
 // twoTargets is a chat route over providers a (tried first) and b.
 func twoTargets(a, b string, extra string) string {
 	return "providers:\n" + prov("a", "chat", a) + prov("b", "chat", b) + `
