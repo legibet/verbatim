@@ -3,6 +3,7 @@ package protocol
 import (
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -425,6 +426,7 @@ func TestModelList(t *testing.T) {
 		{name: "not a list", body: `{"error":{"message":"bad key"}}`},
 		{name: "truncated", body: `{"data":[{"id":"a"}`},
 		{name: "html", body: `<html>502</html>`},
+		{name: "deeply nested", body: strings.Repeat("[", 8<<20)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

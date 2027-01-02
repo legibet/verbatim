@@ -174,6 +174,11 @@ func (h *Handler) newExchange(rt *runtime, w http.ResponseWriter, r *http.Reques
 
 func (x *exchange) run() {
 	rt := x.rt
+	// A declared length over the limit is refused before the body is read.
+	if x.r.ContentLength > rt.cfg.Server.MaxBodyBytes {
+		x.fail(http.StatusRequestEntityTooLarge, "body_too_large", fmt.Sprintf("request body exceeds %d bytes", rt.cfg.Server.MaxBodyBytes))
+		return
+	}
 	if limit := rt.cfg.Server.MaxInflight; !x.h.acquireSlot(limit) {
 		x.fail(http.StatusServiceUnavailable, "too_many_inflight", fmt.Sprintf("more than %d requests in flight", limit))
 		return
@@ -616,7 +621,15 @@ func (x *exchange) drain(resp *http.Response) *failedResponse {
 // nothing is retried (docs/forwarding.md).
 func (x *exchange) writeHead(status int, header, trailer http.Header) {
 	h := x.w.Header()
-	copyEndToEnd(h, header)
+	// x-verbatim-* headers describe this gateway's handling. An upstream that
+	// is another verbatim sends its own, which must not stand in for them.
+	var own []string
+	for k := range header {
+		if strings.HasPrefix(k, "X-Verbatim-") {
+			own = append(own, k)
+		}
+	}
+	copyEndToEnd(h, header, own...)
 	if len(trailer) > 0 {
 		h.Add("Trailer", strings.Join(slices.Sorted(maps.Keys(trailer)), ", "))
 	}
@@ -697,11 +710,20 @@ func (x *exchange) commit(resp *http.Response, c route.Candidate) {
 	body := &idleBody{rc: resp.Body, d: x.rt.cfg.Server.IdleTimeout.Std()}
 	defer body.stop()
 	buf := make([]byte, 32<<10)
+	var read int64
 	for {
 		n, err := body.Read(buf)
+		read += int64(n)
 		if n > 0 {
 			chunk := buf[:n]
 			tee.write(chunk)
+			// A decoder may hold the end of a body, and with it the id of a
+			// non-streamed response, until its input has ended. A client
+			// knows it has the whole body once the last byte the upstream
+			// announced arrives, so the tee ends before that byte is written.
+			if read == resp.ContentLength {
+				tee.close()
+			}
 			if needOwner {
 				recordOwner()
 			}
@@ -736,8 +758,8 @@ func (x *exchange) commit(resp *http.Response, c route.Candidate) {
 	}
 	tee.close()
 	if needOwner {
-		// A decoder may hold the end of a body, and with it the id of a
-		// non-streamed response, until its input has ended.
+		// A body without a Content-Length ends for the client when this
+		// handler returns.
 		recordOwner()
 	}
 	if x.row.Outcome == outcomeCompleted && ok2xx && tee.errorEvent() {
@@ -769,7 +791,7 @@ func (x *exchange) setUsage(u protocol.Usage, upstreamModel string) {
 		return
 	}
 	x.row.PriceKey = &key
-	if x.proto.ID() == protocol.Images && !price.HasImagePrice() {
+	if !price.AppliesTo(x.proto.ID()) {
 		return
 	}
 	if usd, priceJSON, ok := pricing.Cost(u, price); ok {

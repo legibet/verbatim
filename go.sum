@@ -18,8 +18,8 @@ github.com/ncruces/go-strftime v1.1.0 h1:vtPmPWMkb539RGV9WpWT9EwJGvrOCKvMNI4obWL
 github.com/ncruces/go-strftime v1.1.0/go.mod h1:yVaq7iwCN09vHRrKBrrflXT0M9tTMG2KmZ9Fj7xeG/g=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
-github.com/tidwall/gjson v1.22.2 h1:AlQkGFBbKQkRpU5F7VeHZz66aai/QZLfQlqhQjvnwI4=
-github.com/tidwall/gjson v1.22.2/go.mod h1:+wDZkE4V8QFjojE2MlDrNjac7Y6B8iYqy1x1ZnRPKiM=
+github.com/tidwall/gjson v1.22.4 h1:upl0zLMcKm3Mp0UiM/hzWcYDndAz2JcMgbgMMSMK0LE=
+github.com/tidwall/gjson v1.22.4/go.mod h1:+wDZkE4V8QFjojE2MlDrNjac7Y6B8iYqy1x1ZnRPKiM=
 github.com/tidwall/match v1.2.3 h1:6dLWMN3tdDduFuDI+A8hksuu8mGlZoLPseQsBTvZYls=
 github.com/tidwall/match v1.2.3/go.mod h1:eRSPERbgtNPcGhD8UCthc6PmLEQXEWd3PRB5JTxsfmM=
 github.com/tidwall/pretty v1.3.2 h1:RSlacwcUOPzWCA+lgPeO36/KgEBIHESLawMtVh7TkMI=

@@ -41,7 +41,7 @@ On a WebSocket, `prefer` gives an eligible open connection precedence over a pin
 
 ## Response ownership
 
-A Responses client can continue a conversation by reference instead of replaying it, with `previous_response_id`. That state exists only on the upstream that produced it, and no session key can identify it because the id is new on every turn. verbatim records the response id and its target in the SQLite table `owned_responses`, shared by both transports. For HTTP it records the id from a committed 2xx create response as soon as the parser sees it. For WebSocket it records `response.id` before forwarding the event carrying it.
+A Responses client can continue a conversation by reference instead of replaying it, with `previous_response_id`. That state exists only on the upstream that produced it, and no session key can identify it because the id is new on every turn. verbatim records the response id and its target in the SQLite table `owned_responses`, shared by both transports. For HTTP it records the id from a committed 2xx create response as soon as the parser sees it, and before the client can tell it has the whole body, even when a compressed body releases the id only at its end. For WebSocket it records `response.id` before forwarding the event carrying it.
 
 A request that carries `previous_response_id` must still match a route. Its only candidate is the recorded provider and upstream model, even if that target is no longer in the route. An unknown id or an owner without an endpoint for the requested transport yields 404 `unknown_response_id`. The owner's breaker still applies. Ownership rows follow `log.retention`.
 

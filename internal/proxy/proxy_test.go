@@ -563,6 +563,49 @@ affinity:
 	}
 }
 
+// writeHook runs before each write of a response body.
+type writeHook struct {
+	*httptest.ResponseRecorder
+	before func()
+}
+
+func (w *writeHook) Write(b []byte) (int, error) {
+	w.before()
+	return w.ResponseRecorder.Write(b)
+}
+
+// With a Content-Length, the client has the whole body once its last byte
+// arrives, so the owner is recorded before that byte is written, even though
+// the gzip decoder holds the id until its input has ended.
+func TestGzipContentLengthOwnership(t *testing.T) {
+	var gz bytes.Buffer
+	zw := gzip.NewWriter(&gz)
+	io.WriteString(zw, `{"id":"resp_gzcl","object":"response","status":"completed"}`)
+	zw.Close()
+	a := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("Content-Length", strconv.Itoa(gz.Len()))
+		w.Write(gz.Bytes())
+	})
+	g := newGateway(t, "providers:\n"+prov("a", "responses", a.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	w := &writeHook{ResponseRecorder: httptest.NewRecorder(), before: func() {
+		if _, _, ok, _ := g.store.Owner("resp_gzcl"); !ok {
+			t.Error("body written before its owner was recorded")
+		}
+	}}
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"m","input":"hi"}`))
+	req.Header.Set("Accept-Encoding", "gzip")
+	g.h.ServeHTTP(w, req)
+	if w.Code != 200 || w.Body.String() != gz.String() {
+		t.Fatalf("got %d %q", w.Code, w.Body)
+	}
+}
+
 // twoTargets is a chat route over providers a (tried first) and b.
 func twoTargets(a, b string, extra string) string {
 	return "providers:\n" + prov("a", "chat", a) + prov("b", "chat", b) + `
@@ -669,6 +712,9 @@ func TestNonFailoverStatusReturnedUnchanged(t *testing.T) {
 			body := `{"error":{"message":"bad thinking signature"}}`
 			a := newUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("X-Upstream", "yes")
+				// An upstream that is itself a verbatim gateway sends its own.
+				w.Header().Set("X-Verbatim-Error", "upstream")
+				w.Header().Set("X-Verbatim-Request-Id", "upstream-rid")
 				reply(status, body)(w, nil)
 			})
 			b := newUpstream(t, reply(200, `{}`))
@@ -677,7 +723,8 @@ func TestNonFailoverStatusReturnedUnchanged(t *testing.T) {
 			if res.status != status || res.body != body || res.header.Get("X-Upstream") != "yes" {
 				t.Fatalf("got %d %q %v", res.status, res.body, res.header)
 			}
-			if res.header.Get("X-Verbatim-Error") != "" || res.header.Get("X-Verbatim-Attempts") != "" {
+			if res.header.Get("X-Verbatim-Error") != "" || res.header.Get("X-Verbatim-Attempts") != "" ||
+				len(res.header.Values("X-Verbatim-Request-Id")) != 1 || res.rid == "upstream-rid" {
 				t.Errorf("verbatim headers on a forwarded response: %v", res.header)
 			}
 			if b.count() != 0 {
@@ -1955,6 +2002,37 @@ affinity:
 	}
 	if got := send("T"); got != `{"from":"b"}` {
 		t.Errorf("new session after reload: %s, want the new order", got)
+	}
+}
+
+// A reload closes the idle upstream connections of the configuration it
+// replaces instead of leaving them to the transport's idle timeout.
+func TestSetConfigClosesIdleConnections(t *testing.T) {
+	closed := make(chan struct{}, 1)
+	up := httptest.NewUnstartedServer(reply(200, `{}`))
+	up.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateClosed {
+			select {
+			case closed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	up.Start()
+	t.Cleanup(up.Close)
+	g := newGateway(t, "providers:\n"+prov("a", "chat", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	if res := g.post(t, "/v1/chat/completions", chatBody); res.status != 200 {
+		t.Fatalf("got %d %s", res.status, res.body)
+	}
+	g.h.SetConfig(g.cfg, g.h.Models())
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the replaced configuration's idle upstream connection is still open")
 	}
 }
 

@@ -108,6 +108,7 @@ func mergeAnthropicUsage(st *usageState, u gjson.Result) {
 	replace(&st.usage.CacheWrite, "cache_creation_input_tokens")
 	replace(&st.usage.CacheWrite1h, "cache_creation.ephemeral_1h_input_tokens")
 	replace(&st.usage.Output, "output_tokens")
+	replace(&st.usage.Reasoning, "output_tokens_details.thinking_tokens")
 	if st.usage.Raw == nil {
 		st.usage.Raw = []byte(u.Raw)
 	} else {

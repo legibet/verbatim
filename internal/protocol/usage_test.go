@@ -334,6 +334,15 @@ func TestStreamUsage(t *testing.T) {
 			respID: "msg_null",
 		},
 		{
+			name: "anthropic delta with thinking tokens",
+			id:   Anthropic,
+			stream: "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_think\",\"usage\":{\"input_tokens\":12,\"output_tokens\":1}}}\n\n" +
+				"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"input_tokens\":12,\"output_tokens\":356,\"output_tokens_details\":{\"thinking_tokens\":240}}}\n\n",
+			want:   "in=12 cr=- cw=- cw1h=- out=356 rs=240",
+			raw:    `{"input_tokens":12,"output_tokens":356,"output_tokens_details":{"thinking_tokens":240}}`,
+			respID: "msg_think",
+		},
+		{
 			name:    "anthropic error event",
 			id:      Anthropic,
 			stream:  anthropicStreamError,
@@ -497,6 +506,14 @@ func TestBodyUsage(t *testing.T) {
 			respID: "msg_013Zva2CMHLNnXjNJJKqJ2EF",
 		},
 		{
+			name:   "anthropic with thinking tokens",
+			id:     Anthropic,
+			body:   `{"id":"msg_01ThinkBody","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"thinking","thinking":"..."},{"type":"text","text":"Hi!"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":21,"cache_creation_input_tokens":188,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":148,"ephemeral_1h_input_tokens":40},"output_tokens":393,"output_tokens_details":{"thinking_tokens":240},"service_tier":"standard"}}`,
+			want:   "in=21 cr=0 cw=188 cw1h=40 out=393 rs=240",
+			raw:    `{"input_tokens":21,"cache_creation_input_tokens":188,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":148,"ephemeral_1h_input_tokens":40},"output_tokens":393,"output_tokens_details":{"thinking_tokens":240},"service_tier":"standard"}`,
+			respID: "msg_01ThinkBody",
+		},
+		{
 			name: "anthropic count_tokens",
 			id:   Anthropic,
 			op:   CountTokens,
@@ -610,6 +627,13 @@ func TestBodyBounds(t *testing.T) {
 	feed(p, `{"id":"cut"`+usage[:20], 0)
 	if u, ok := p.Usage(); ok || p.ResponseID() != "" {
 		t.Errorf("usage from a truncated body: %s", show(u))
+	}
+
+	// A body at the size limit with deep nesting must not overflow the stack.
+	p = Lookup(Chat).NewUsageParser(Create, false)
+	feed(p, strings.Repeat("[", maxBodyBytes), 0)
+	if u, ok := p.Usage(); ok || p.ResponseID() != "" {
+		t.Errorf("usage from a deeply nested body: %s (id %q)", show(u), p.ResponseID())
 	}
 }
 

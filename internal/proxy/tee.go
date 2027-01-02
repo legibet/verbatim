@@ -164,12 +164,13 @@ func (t *usageTee) write(b []byte) {
 }
 
 // close ends a compressed body: the decompressor sees the end of its input,
-// and what it still releases is parsed. Call it once, after the last write
-// and before reading the results.
+// and what it still releases is parsed. Call it after the last write and
+// before reading the results; later calls do nothing.
 func (t *usageTee) close() {
 	if t.in != nil {
 		close(t.in)
 		t.receive()
+		t.in = nil
 	}
 }
 

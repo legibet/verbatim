@@ -15,7 +15,7 @@ const fullExample = `
 server:
   listen: 127.0.0.1:8080
   api_key: ${VERBATIM_KEY}          # optional on loopback; required elsewhere
-  max_body_bytes: 33554432
+  max_body_bytes: 134217728
   max_inflight: 64
   header_timeout: 60s               # upstream response headers
   idle_timeout: 120s                # upstream body inactivity, also used for error bodies
@@ -294,7 +294,7 @@ func TestDefaults(t *testing.T) {
 	want := Config{
 		Server: Server{
 			Listen:        "127.0.0.1:8080",
-			MaxBodyBytes:  32 << 20,
+			MaxBodyBytes:  128 << 20,
 			MaxInflight:   64,
 			HeaderTimeout: Duration(60 * time.Second),
 			IdleTimeout:   Duration(120 * time.Second),
