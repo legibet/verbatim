@@ -460,7 +460,7 @@ func (s *server) listModels(ctx context.Context) ModelsView {
 			pv := ProtocolView{Protocol: string(sv.Protocol), Route: sv.Route, Targets: []TargetView{}}
 			for _, c := range sv.Targets {
 				t := TargetView{Provider: c.Provider, UpstreamModel: c.Model, Priority: c.Priority}
-				if _, p, ok := prices.Lookup(l.Name, c.Model); ok && prices.Prices(sv.Protocol, l.Name, c.Model) {
+				if _, p, ok := prices.Lookup(l.Name, c.Model); ok && p.AppliesTo(sv.Protocol) {
 					t.Price = &PriceView{Input: p.Input, Output: p.Output, CacheRead: p.CacheRead, ImageInput: p.ImageInput, ImageOutput: p.ImageOutput}
 				}
 				pv.Targets = append(pv.Targets, t)

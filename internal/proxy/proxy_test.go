@@ -807,6 +807,9 @@ func TestNonFailoverStatusReturnedUnchanged(t *testing.T) {
 			body := `{"error":{"message":"bad thinking signature"}}`
 			a := newUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("X-Upstream", "yes")
+				// An upstream that is itself a verbatim gateway sends its own.
+				w.Header().Set("X-Verbatim-Error", "upstream")
+				w.Header().Set("X-Verbatim-Request-Id", "upstream-rid")
 				reply(status, body)(w, nil)
 			})
 			b := newUpstream(t, reply(200, `{}`))
@@ -815,7 +818,8 @@ func TestNonFailoverStatusReturnedUnchanged(t *testing.T) {
 			if res.status != status || res.body != body || res.header.Get("X-Upstream") != "yes" {
 				t.Fatalf("got %d %q %v", res.status, res.body, res.header)
 			}
-			if res.header.Get("X-Verbatim-Error") != "" || res.header.Get("X-Verbatim-Attempts") != "" {
+			if res.header.Get("X-Verbatim-Error") != "" || res.header.Get("X-Verbatim-Attempts") != "" ||
+				len(res.header.Values("X-Verbatim-Request-Id")) != 1 || res.rid == "upstream-rid" {
 				t.Errorf("verbatim headers on a forwarded response: %v", res.header)
 			}
 			if b.count() != 0 {
@@ -1977,6 +1981,37 @@ affinity:
 	}
 	if got := send("T"); got != `{"from":"b"}` {
 		t.Errorf("new session after reload: %s, want the new order", got)
+	}
+}
+
+// A reload closes the idle upstream connections of the configuration it
+// replaces instead of leaving them to the transport's idle timeout.
+func TestSetConfigClosesIdleConnections(t *testing.T) {
+	closed := make(chan struct{}, 1)
+	up := httptest.NewUnstartedServer(reply(200, `{}`))
+	up.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateClosed {
+			select {
+			case closed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	up.Start()
+	t.Cleanup(up.Close)
+	g := newGateway(t, "providers:\n"+prov("a", "chat", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	if res := g.post(t, "/v1/chat/completions", chatBody); res.status != 200 {
+		t.Fatalf("got %d %s", res.status, res.body)
+	}
+	g.h.SetConfig(g.cfg, g.h.Models())
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the replaced configuration's idle upstream connection is still open")
 	}
 }
 

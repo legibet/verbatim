@@ -20,7 +20,7 @@ server:
                                     # "x-api-key", or "x-goog-api-key".
                                     # Optional on a loopback address; `check`
                                     # warns if it is missing elsewhere.
-  max_body_bytes: 33554432          # default 32 MiB. Larger HTTP bodies get 413.
+  max_body_bytes: 134217728         # default 128 MiB. Larger HTTP bodies get 413.
                                     # Also limits incoming WebSocket messages.
   max_inflight: 64                  # default; concurrent requests above this get 503
                                     # WebSockets use slots for messages being read

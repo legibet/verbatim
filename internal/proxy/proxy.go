@@ -66,8 +66,9 @@ type runtime struct {
 	transports   map[string]*http.Transport
 	socketClient *http.Client // nil unless an endpoint enables WebSocket
 	// retired is closed, by retire, when a newer configuration replaces this
-	// one or the gateway shuts down. A WebSocket accepted under it then
-	// closes as soon as it has no response in flight.
+	// one or the gateway shuts down. retire also closes idle upstream
+	// connections on this runtime's transports and socketClient; a WebSocket
+	// accepted under it closes as soon as it has no response in flight.
 	retired chan struct{}
 	retire  func()
 }
@@ -144,7 +145,15 @@ func (h *Handler) SetConfig(cfg *config.Config, mc *models.Cache) {
 		transports:   transports,
 		socketClient: socketClient,
 		retired:      retired,
-		retire:       sync.OnceFunc(func() { close(retired) }),
+		retire: sync.OnceFunc(func() {
+			close(retired)
+			for _, t := range byTimeout {
+				t.CloseIdleConnections()
+			}
+			if socketClient != nil {
+				socketClient.CloseIdleConnections()
+			}
+		}),
 	})
 	if old != nil {
 		old.retire()
@@ -155,8 +164,9 @@ func (h *Handler) SetConfig(cfg *config.Config, mc *models.Cache) {
 func (h *Handler) Config() *config.Config { return h.rt.Load().cfg }
 
 // DrainWebSockets closes every WebSocket that has no response in flight, and
-// the others as their responses end. http.Server.Shutdown leaves upgraded
-// connections to the handler that took them.
+// the others as their responses end, and closes idle upstream connections on
+// the current runtime. http.Server.Shutdown leaves upgraded connections to
+// the handler that took them.
 func (h *Handler) DrainWebSockets() {
 	h.draining.Store(true)
 	h.rt.Load().retire()
