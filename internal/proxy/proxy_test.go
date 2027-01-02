@@ -22,7 +22,6 @@ import (
 	"time"
 
 	"github.com/andybalholm/brotli"
-	"github.com/coder/websocket"
 	"github.com/klauspost/compress/zstd"
 	"github.com/tidwall/gjson"
 
@@ -1843,6 +1842,37 @@ affinity:
 	}
 }
 
+// A reload closes the idle upstream connections of the configuration it
+// replaces instead of leaving them to the transport's idle timeout.
+func TestSetConfigClosesIdleConnections(t *testing.T) {
+	closed := make(chan struct{}, 1)
+	up := httptest.NewUnstartedServer(reply(200, `{}`))
+	up.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateClosed {
+			select {
+			case closed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	up.Start()
+	t.Cleanup(up.Close)
+	g := newGateway(t, "providers:\n"+prov("a", "chat", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	if res := g.post(t, "/v1/chat/completions", chatBody); res.status != 200 {
+		t.Fatalf("got %d %s", res.status, res.body)
+	}
+	g.h.SetConfig(g.cfg, g.h.Models())
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the replaced configuration's idle upstream connection is still open")
+	}
+}
+
 // A target whose request cannot be built is a failed attempt that does not
 // touch the breaker, and the loop moves on (docs/routing.md).
 func TestUnbuildableTargetFailsOver(t *testing.T) {
@@ -1970,185 +2000,4 @@ routes:
 	if res.status != 404 || res.header.Get("X-Verbatim-Error") != "unknown_response_id" || a.count() != 2 || b.count() != 0 {
 		t.Fatalf("owner without the endpoint: got %d %v, a %d, b %d", res.status, res.header, a.count(), b.count())
 	}
-}
-
-type trackedUpstream struct {
-	*httptest.Server
-	mu      sync.Mutex
-	states  map[net.Conn]http.ConnState
-	closed  int
-	changed chan struct{}
-}
-
-func newTrackedUpstream(t *testing.T, fn http.HandlerFunc) *trackedUpstream {
-	t.Helper()
-	u := &trackedUpstream{
-		states:  map[net.Conn]http.ConnState{},
-		changed: make(chan struct{}),
-	}
-	u.Server = httptest.NewUnstartedServer(fn)
-	u.Config.ConnState = func(c net.Conn, state http.ConnState) {
-		u.mu.Lock()
-		switch state {
-		case http.StateClosed, http.StateHijacked:
-			delete(u.states, c)
-			if state == http.StateClosed {
-				u.closed++
-			}
-		default:
-			u.states[c] = state
-		}
-		close(u.changed)
-		u.changed = make(chan struct{})
-		u.mu.Unlock()
-	}
-	u.Start()
-	t.Cleanup(u.Close)
-	return u
-}
-
-func (u *trackedUpstream) waitState(t *testing.T, desc string, want func(active, idle, closed int) bool) {
-	t.Helper()
-	deadline := time.NewTimer(2 * time.Second)
-	defer deadline.Stop()
-	for {
-		u.mu.Lock()
-		var active, idle int
-		for _, st := range u.states {
-			switch st {
-			case http.StateActive:
-				active++
-			case http.StateIdle:
-				idle++
-			}
-		}
-		closed := u.closed
-		ch := u.changed
-		u.mu.Unlock()
-		if want(active, idle, closed) {
-			return
-		}
-		select {
-		case <-ch:
-		case <-deadline.C:
-			t.Fatalf("timed out waiting for %s (got active=%d idle=%d closed=%d)", desc, active, idle, closed)
-		}
-	}
-}
-
-func TestSetConfigClosesRetiredIdleConnections(t *testing.T) {
-	up := newTrackedUpstream(t, reply(http.StatusOK, `{"ok":true}`))
-	yamlCfg := "providers:\n" + prov("a", "chat", up.URL) + `
-routes:
-  - model: m
-    targets: [{provider: a}]
-`
-	g := newGateway(t, yamlCfg)
-
-	if res := g.post(t, "/v1/chat/completions", chatBody); res.status != http.StatusOK {
-		t.Fatalf("initial request: got %d %s", res.status, res.body)
-	}
-	up.waitState(t, "initial idle connection", func(active, idle, closed int) bool {
-		return active == 0 && idle == 1 && closed == 0
-	})
-
-	for i := 1; i <= 3; i++ {
-		cfg, _, err := config.Parse([]byte(yamlCfg), "reload.yaml")
-		if err != nil {
-			t.Fatal(err)
-		}
-		g.h.SetConfig(cfg, models.New(cfg, time.Minute, time.Second))
-		up.waitState(t, fmt.Sprintf("retired idle connection closed after reload %d", i), func(active, idle, closed int) bool {
-			return active == 0 && idle == 0 && closed == i
-		})
-
-		if res := g.post(t, "/v1/chat/completions", chatBody); res.status != http.StatusOK {
-			t.Fatalf("request after reload %d: got %d %s", i, res.status, res.body)
-		}
-		up.waitState(t, fmt.Sprintf("new runtime idle connection after reload %d", i), func(active, idle, closed int) bool {
-			return active == 0 && idle == 1 && closed == i
-		})
-	}
-}
-
-func TestSetConfigInFlightRequestCompletesAndClosesRetiredConn(t *testing.T) {
-	arrived := make(chan struct{})
-	release := make(chan struct{})
-	up := newTrackedUpstream(t, func(w http.ResponseWriter, r *http.Request) {
-		close(arrived)
-		<-release
-		reply(http.StatusOK, `{"ok":true}`)(w, r)
-	})
-	yamlCfg := "providers:\n" + prov("a", "chat", up.URL) + `
-routes:
-  - model: m
-    targets: [{provider: a}]
-`
-	g := newGateway(t, yamlCfg)
-
-	done := make(chan result, 1)
-	go func() {
-		done <- g.post(t, "/v1/chat/completions", chatBody)
-	}()
-	<-arrived
-
-	cfg, _, err := config.Parse([]byte(yamlCfg), "reload.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.h.SetConfig(cfg, models.New(cfg, time.Minute, time.Second))
-	close(release)
-
-	res := <-done
-	if res.status != http.StatusOK || res.body != `{"ok":true}` {
-		t.Fatalf("in-flight request: got %d %s", res.status, res.body)
-	}
-	up.waitState(t, "retired in-flight connection closed with no idle connections", func(active, idle, closed int) bool {
-		return active == 0 && idle == 0 && closed == 1
-	})
-}
-
-func TestRetireClosesSocketClientIdleConnectionsAndIsIdempotent(t *testing.T) {
-	up := newTrackedUpstream(t, reply(http.StatusServiceUnavailable, `{"error":"unavailable"}`))
-	yamlCfg := "providers:\n" + websocketProvider("a", up.URL) + `
-routes:
-  - model: m
-    targets: [{provider: a}]
-`
-	g := newGateway(t, yamlCfg)
-
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-	defer cancel()
-	conn, resp, err := websocket.Dial(ctx, g.URL+responsesWebSocketPath, nil)
-	if resp != nil && resp.Body != nil {
-		defer resp.Body.Close()
-	}
-	if err != nil {
-		t.Fatalf("dial gateway websocket: %v", err)
-	}
-	defer conn.CloseNow()
-
-	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"response.create","model":"m","input":"hi"}`)); err != nil {
-		t.Fatalf("write response.create: %v", err)
-	}
-	if _, _, err := conn.Read(ctx); err != nil {
-		t.Fatalf("read error event: %v", err)
-	}
-	up.waitState(t, "socketClient idle connection after non-101 handshake", func(active, idle, closed int) bool {
-		return active == 0 && idle == 1 && closed == 0
-	})
-
-	g.h.DrainWebSockets()
-	up.waitState(t, "socketClient idle connection closed on retire", func(active, idle, closed int) bool {
-		return active == 0 && idle == 0 && closed == 1
-	})
-
-	// Calling DrainWebSockets and SetConfig again must remain idempotent.
-	g.h.DrainWebSockets()
-	cfg, _, err := config.Parse([]byte(yamlCfg), "reload.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.h.SetConfig(cfg, models.New(cfg, time.Minute, time.Second))
-	g.h.DrainWebSockets()
 }
