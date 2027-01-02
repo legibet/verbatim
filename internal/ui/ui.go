@@ -439,6 +439,9 @@ func (s *server) modelsView(w http.ResponseWriter, r *http.Request) {
 // they give.
 func (s *server) modelsRefresh(w http.ResponseWriter, r *http.Request) {
 	s.models().Refresh(r.Context())
+	if r.Context().Err() != nil {
+		return
+	}
 	writeJSON(w, http.StatusOK, s.listModels(r.Context()))
 }
 

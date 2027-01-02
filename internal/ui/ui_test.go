@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -640,5 +643,117 @@ routes:
 	}
 	if len(v.Failing) != 1 || v.Failing[0].Endpoint != "bad.chat" || !strings.Contains(v.Failing[0].Error, "HTTP 404") {
 		t.Errorf("failing %+v", v.Failing)
+	}
+}
+
+func TestModelsRefreshCoalesces(t *testing.T) {
+	release := make(chan struct{})
+	newUp := func(id string) (*httptest.Server, *atomic.Int64, chan struct{}) {
+		t.Helper()
+		var hits atomic.Int64
+		entered := make(chan struct{}, 16)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			fmt.Fprintf(w, `{"object":"list","data":[{"id":%q,"object":"model"}]}`, id)
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &hits, entered
+	}
+
+	u1, hits1, entered1 := newUp("m-1")
+	u2, hits2, entered2 := newUp("m-2")
+	u3, hits3, entered3 := newUp("m-3")
+
+	cfg, _, err := config.Parse(fmt.Appendf(nil, `
+providers:
+  p1: {key: k1, endpoints: {chat: {base_url: %s}}}
+  p2: {key: k2, endpoints: {chat: {base_url: %s}}}
+  p3: {key: k3, endpoints: {chat: {base_url: %s}}}
+routes:
+  - model: "m-*"
+    targets: [{provider: p1}, {provider: p2}, {provider: p3}]
+`, u1.URL, u2.URL, u3.URL), "test.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	prices, _, err := pricing.Load(t.TempDir(), nil, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc := models.New(cfg, time.Hour, 5*time.Second)
+
+	const callers = 10
+	var modelsCalls atomic.Int64
+	var allEntered sync.WaitGroup
+	allEntered.Add(callers)
+
+	h := New(Options{
+		Store:  newStore(t, nil),
+		Stats:  func() proxy.Stats { return proxy.Stats{} },
+		Config: func() *config.Config { return cfg },
+		Models: func() *models.Cache {
+			if modelsCalls.Add(1) <= callers {
+				allEntered.Done()
+			}
+			return mc
+		},
+		Pricing: func() *pricing.Table { return prices },
+	})
+
+	// Canceled request returns early without hitting upstreams or writing a body.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	canceledReq := httptest.NewRequestWithContext(canceledCtx, http.MethodPost, "/ui/api/models/refresh", nil)
+	canceledRec := httptest.NewRecorder()
+	// Reset counter around the canceled check so allEntered tracks the 10 concurrent calls.
+	modelsCalls.Store(callers)
+	h.ServeHTTP(canceledRec, canceledReq)
+	if hits1.Load() != 0 || hits2.Load() != 0 || hits3.Load() != 0 {
+		t.Fatalf("canceled request hit upstreams: %d, %d, %d", hits1.Load(), hits2.Load(), hits3.Load())
+	}
+	if canceledRec.Body.Len() != 0 {
+		t.Errorf("canceled request wrote body %q", canceledRec.Body.String())
+	}
+
+	modelsCalls.Store(0)
+	recs := make([]*httptest.ResponseRecorder, callers)
+	var wg sync.WaitGroup
+	for i := range callers {
+		wg.Go(func() {
+			req := httptest.NewRequest(http.MethodPost, "/ui/api/models/refresh", nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			recs[i] = rec
+		})
+	}
+
+	<-entered1
+	<-entered2
+	<-entered3
+	allEntered.Wait()
+	// Give all handlers a moment to join the in-flight Refresh before releasing.
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	wg.Wait()
+
+	if hits1.Load() != 1 || hits2.Load() != 1 || hits3.Load() != 1 {
+		t.Fatalf("upstream hits = (%d, %d, %d), want (1, 1, 1)", hits1.Load(), hits2.Load(), hits3.Load())
+	}
+	wantNames := []string{"m-1", "m-2", "m-3"}
+	for i, rec := range recs {
+		v := decode[ModelsView](t, rec)
+		var got []string
+		for _, m := range v.Models {
+			got = append(got, m.Name)
+		}
+		if !slices.Equal(got, wantNames) {
+			t.Errorf("caller %d models = %v, want %v", i, got, wantNames)
+		}
 	}
 }

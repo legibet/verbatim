@@ -40,9 +40,11 @@ type Cache struct {
 	timeout   time.Duration
 	endpoints []endpoint // endpoints discovery reads, sorted
 
-	mu    sync.Mutex
-	lists map[string]list // by config.EndpointName
-	warm  chan struct{}   // closed when Start's first round of fetches has ended
+	mu          sync.Mutex
+	lists       map[string]list // by config.EndpointName
+	warm        chan struct{}   // closed when Start's first round of fetches has ended
+	baseCtx     context.Context // lifetime context from Start, if called
+	refreshDone chan struct{}   // closed when an in-flight Refresh round has ended
 }
 
 type endpoint struct{ provider, proto string }
@@ -91,6 +93,7 @@ func (c *Cache) Start(ctx context.Context) {
 	warm := make(chan struct{})
 	c.mu.Lock()
 	c.warm = warm
+	c.baseCtx = ctx
 	c.mu.Unlock()
 	var wg sync.WaitGroup
 	for _, e := range c.endpoints {
@@ -139,14 +142,41 @@ func (c *Cache) keepFresh(ctx context.Context, e endpoint, warmed func()) {
 	}
 }
 
-// Refresh fetches every list now and returns when all fetches have ended. It
+// Refresh fetches every list now and returns when all fetches have ended, or
+// when ctx is done. Concurrent calls share one in-flight round of fetches. It
 // does not log: the outcome is in States.
 func (c *Cache) Refresh(ctx context.Context) {
-	var wg sync.WaitGroup
-	for _, e := range c.endpoints {
-		wg.Go(func() { _ = c.refresh(ctx, e) })
+	if ctx.Err() != nil {
+		return
 	}
-	wg.Wait()
+	c.mu.Lock()
+	done := c.refreshDone
+	if done == nil {
+		done = make(chan struct{})
+		c.refreshDone = done
+		baseCtx := c.baseCtx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
+		go func() {
+			defer func() {
+				c.mu.Lock()
+				c.refreshDone = nil
+				c.mu.Unlock()
+				close(done)
+			}()
+			var wg sync.WaitGroup
+			for _, e := range c.endpoints {
+				wg.Go(func() { _ = c.refresh(baseCtx, e) })
+			}
+			wg.Wait()
+		}()
+	}
+	c.mu.Unlock()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
 }
 
 // refresh fetches one endpoint's list and replaces the cached one. A failed
