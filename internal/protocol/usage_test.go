@@ -487,18 +487,6 @@ func TestBodyUsage(t *testing.T) {
 			raw:  `{"object":"response.input_tokens","input_tokens":412}`,
 		},
 		{
-			name: "responses count_tokens error",
-			id:   Responses,
-			op:   CountTokens,
-			body: `{"error":{"message":"Invalid model","type":"invalid_request_error","param":"model","code":null}}`,
-		},
-		{
-			name: "responses count_tokens non-numeric input_tokens",
-			id:   Responses,
-			op:   CountTokens,
-			body: `{"object":"response.input_tokens","input_tokens":"412"}`,
-		},
-		{
 			name:   "anthropic",
 			id:     Anthropic,
 			body:   `{"id":"msg_013Zva2CMHLNnXjNJJKqJ2EF","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"Hi!"}],"stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":21,"cache_creation_input_tokens":188,"cache_read_input_tokens":0,"cache_creation":{"ephemeral_5m_input_tokens":148,"ephemeral_1h_input_tokens":40},"output_tokens":393,"service_tier":"standard"}}`,

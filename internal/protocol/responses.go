@@ -66,7 +66,7 @@ func (responsesProtocol) ContinuationRef(body []byte) (string, bool) {
 // NewUsageParser ignores stream for count_tokens, which never streams.
 func (responsesProtocol) NewUsageParser(op Operation, stream bool) UsageParser {
 	if op == CountTokens {
-		return newUsageParser(false, observeResponsesCount)
+		return newUsageParser(false, observeInputTokensCount)
 	}
 	return newUsageParser(stream, observeResponses)
 }
@@ -94,15 +94,6 @@ func observeResponses(st *usageState, _ string, obj gjson.Result) {
 	if typ == "response.failed" || typ == "error" {
 		st.errorEvent = true
 	}
-}
-
-// observeResponsesCount reads a responses input_tokens count response:
-// {"object": "response.input_tokens", "input_tokens": n}.
-func observeResponsesCount(st *usageState, _ string, obj gjson.Result) {
-	if obj.Get("input_tokens").Type != gjson.Number {
-		return
-	}
-	st.set(obj, func(u gjson.Result) Usage { return Usage{Input: num(u.Get("input_tokens"))} })
 }
 
 func (responsesProtocol) ErrorBody(_ int, code, msg string) []byte { return openAIErrorBody(code, msg) }

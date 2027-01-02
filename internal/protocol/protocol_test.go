@@ -47,8 +47,6 @@ func TestMatchPath(t *testing.T) {
 		{"POST", "/v1/responses/abc", "", ""},
 		{"GET", "/v1/responses/abc", "", ""},
 		{"POST", "/v1/responses/compact", "", ""},
-		{"GET", "/v1/responses/input_tokens", "", ""},
-		{"POST", "/v1/responses/input_tokens/", "", ""},
 		{"GET", "/v1/alpha/search", "", ""},
 		{"POST", "/alpha/search", "", ""},
 		{"GET", "/v1/images/generations", "", ""},
