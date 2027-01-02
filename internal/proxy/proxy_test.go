@@ -669,6 +669,9 @@ func TestNonFailoverStatusReturnedUnchanged(t *testing.T) {
 			body := `{"error":{"message":"bad thinking signature"}}`
 			a := newUpstream(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("X-Upstream", "yes")
+				// An upstream that is itself a verbatim gateway sends its own.
+				w.Header().Set("X-Verbatim-Error", "upstream")
+				w.Header().Set("X-Verbatim-Request-Id", "upstream-rid")
 				reply(status, body)(w, nil)
 			})
 			b := newUpstream(t, reply(200, `{}`))
@@ -677,7 +680,8 @@ func TestNonFailoverStatusReturnedUnchanged(t *testing.T) {
 			if res.status != status || res.body != body || res.header.Get("X-Upstream") != "yes" {
 				t.Fatalf("got %d %q %v", res.status, res.body, res.header)
 			}
-			if res.header.Get("X-Verbatim-Error") != "" || res.header.Get("X-Verbatim-Attempts") != "" {
+			if res.header.Get("X-Verbatim-Error") != "" || res.header.Get("X-Verbatim-Attempts") != "" ||
+				len(res.header.Values("X-Verbatim-Request-Id")) != 1 || res.rid == "upstream-rid" {
 				t.Errorf("verbatim headers on a forwarded response: %v", res.header)
 			}
 			if b.count() != 0 {

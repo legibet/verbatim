@@ -616,7 +616,15 @@ func (x *exchange) drain(resp *http.Response) *failedResponse {
 // nothing is retried (docs/forwarding.md).
 func (x *exchange) writeHead(status int, header, trailer http.Header) {
 	h := x.w.Header()
-	copyEndToEnd(h, header)
+	// x-verbatim-* headers describe this gateway's handling. An upstream that
+	// is another verbatim sends its own, which must not stand in for them.
+	var own []string
+	for k := range header {
+		if strings.HasPrefix(k, "X-Verbatim-") {
+			own = append(own, k)
+		}
+	}
+	copyEndToEnd(h, header, own...)
 	if len(trailer) > 0 {
 		h.Add("Trailer", strings.Join(slices.Sorted(maps.Keys(trailer)), ", "))
 	}

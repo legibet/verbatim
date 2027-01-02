@@ -91,7 +91,7 @@ The validator rejects:
 
 ## The response
 
-Status, headers (except hop-by-hop), trailers, and body are copied unchanged. The transport neither requests nor transparently decodes content encodings, so the client gets exactly what the provider sent. Server-sent events are flushed as they arrive. verbatim does not add `stream_options.include_usage` to Chat Completions requests; a stream without usage logs null token counts.
+Status, headers (except hop-by-hop headers and `x-verbatim-*`, which belong to this gateway), trailers, and body are copied unchanged. The transport neither requests nor transparently decodes content encodings, so the client gets exactly what the provider sent. Server-sent events are flushed as they arrive. verbatim does not add `stream_options.include_usage` to Chat Completions requests; a stream without usage logs null token counts.
 
 **The point of no return** is committing the upstream status and headers to the client. After that nothing is retried. A cut stream is forwarded as a cut stream and the client connection is aborted rather than closed cleanly, so the client's SDK sees an error instead of a truncated success. An error event inside a `200` stream is forwarded as is.
 
