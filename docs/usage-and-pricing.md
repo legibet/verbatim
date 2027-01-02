@@ -10,7 +10,7 @@ A row records, beyond the obvious request fields:
 
 - **How it was routed**: matched route, candidates, computed order, ownership target, pin state (`none`, `hit`, `reserved`, `moved`), and breaker skips, as `routing_json`; every attempt with its status or error, duration, and error excerpt, as `attempt_log`.
 - **Where it went**: `provider` and `upstream_model` of the committed target, or of the last attempted one; skipped targets never appear there.
-- **What the client got**: `status` (499 when the client left before anything was sent) and `outcome`: `completed`, `upstream_error_event` (error event in a `200` stream), `truncated` (stream cut), `client_cancelled`, or `gateway_error`.
+- **What the client got**: `status` (499 when the client left before anything was sent) and `outcome`: `completed`, `upstream_error_event` (error payload in a `2xx` stream or JSON body), `truncated` (stream cut), `client_cancelled`, or `gateway_error`.
 - **Timing**: `attempts_ms` spent in failed attempts, `ttfb_ms` to the committed headers (including `attempts_ms`), `total_ms` to the last byte.
 - **Usage**: normalized token columns plus the upstream's usage object in `usage_json`: the last one received, unmodified, except for an Anthropic stream, where it is the merge described below, shaped like a non-streamed message's `usage`.
 - **Cost**: `cost_usd`, plus `price_key` and the unit prices used (`price_json`), so history stays stable when the price table changes. `price_key` is set whenever lookup finds an entry, even when that entry cannot price the request and `cost_usd` stays null.

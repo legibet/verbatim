@@ -441,13 +441,14 @@ func TestSSEMultilineData(t *testing.T) {
 
 func TestBodyUsage(t *testing.T) {
 	tests := []struct {
-		name   string
-		id     ID
-		op     Operation
-		body   string
-		want   string
-		raw    string
-		respID string
+		name    string
+		id      ID
+		op      Operation
+		body    string
+		want    string
+		raw     string
+		respID  string
+		wantErr bool
 	}{
 		{
 			name:   "chat",
@@ -466,10 +467,11 @@ func TestBodyUsage(t *testing.T) {
 			respID: "cmpl-local",
 		},
 		{
-			name:   "chat error body",
-			id:     Chat,
-			body:   `{"error":{"message":"Invalid 'messages[0].role'","type":"invalid_request_error","param":"messages[0].role","code":null}}`,
-			respID: "",
+			name:    "chat error body",
+			id:      Chat,
+			body:    `{"error":{"message":"Invalid 'messages[0].role'","type":"invalid_request_error","param":"messages[0].role","code":null}}`,
+			respID:  "",
+			wantErr: true,
 		},
 		{
 			name:   "responses",
@@ -531,6 +533,14 @@ func TestBodyUsage(t *testing.T) {
 			respID: "a1",
 		},
 		{
+			name:    "gemini JSON-array stream with trailing error",
+			id:      Gemini,
+			body:    `[{"candidates":[{"content":{"parts":[{"text":"o"}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":41,"candidatesTokenCount":5,"totalTokenCount":46},"responseId":"a2"},{"error":{"code":500,"message":"internal error","status":"INTERNAL"}}]`,
+			want:    "in=41 cr=- cw=- cw1h=- out=5 rs=-",
+			respID:  "a2",
+			wantErr: true,
+		},
+		{
 			name: "gemini from a relay: null details, thoughts folded into candidates",
 			id:   Gemini,
 			body: `{"candidates":[{"content":{"parts":[{"text":"ok"}],"role":"model"},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":5439,"toolUsePromptTokenCount":0,"candidatesTokenCount":401,"totalTokenCount":5840,"thoughtsTokenCount":0,"cachedContentTokenCount":2826,"promptTokensDetails":null,"billing_usage":{"source":"oai_chat"}}}`,
@@ -550,9 +560,10 @@ func TestBodyUsage(t *testing.T) {
 			want: "in=8 cr=- cw=- cw1h=- out=- rs=-",
 		},
 		{
-			name: "gemini error body",
-			id:   Gemini,
-			body: `{"error":{"code":404,"message":"models/x is not found","status":"NOT_FOUND"}}`,
+			name:    "gemini error body",
+			id:      Gemini,
+			body:    `{"error":{"code":404,"message":"models/x is not found","status":"NOT_FOUND"}}`,
+			wantErr: true,
 		},
 	}
 	for _, tt := range tests {
@@ -580,8 +591,8 @@ func TestBodyUsage(t *testing.T) {
 				if got := p.ResponseID(); got != tt.respID {
 					t.Errorf("response id = %q, want %q", got, tt.respID)
 				}
-				if p.ErrorEvent() {
-					t.Error("error event on a whole body")
+				if got := p.ErrorEvent(); got != tt.wantErr {
+					t.Errorf("error event = %v, want %v", got, tt.wantErr)
 				}
 			})
 		}
