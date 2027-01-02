@@ -153,3 +153,74 @@ routes:
 		t.Errorf("v1 path: got %d, upstream path %s", res.status, up.last().path)
 	}
 }
+
+// A 2xx JSON error body or non-SSE JSON-array stream containing an error
+// element logs outcome upstream_error_event, whereas non-2xx JSON errors stay
+// completed and record the error excerpt.
+func TestGeminiBodyErrorOutcome(t *testing.T) {
+	tests := []struct {
+		name        string
+		path        string
+		status      int
+		body        string
+		wantOutcome string
+		wantError   bool
+		wantOutput  int64
+	}{
+		{
+			name:        "200 json array stream with error",
+			path:        "/v1beta/models/gemini-4-carbon:streamGenerateContent",
+			status:      200,
+			body:        `[{"candidates":[{"content":{"parts":[{"text":"hi"}],"role":"model"},"index":0}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":5,"totalTokenCount":15},"responseId":"r1"},{"error":{"code":500,"message":"internal","status":"INTERNAL"}}]`,
+			wantOutcome: "upstream_error_event",
+			wantOutput:  5,
+		},
+		{
+			name:        "200 json error body",
+			path:        "/v1beta/models/gemini-4-carbon:generateContent",
+			status:      200,
+			body:        `{"error":{"code":500,"message":"internal","status":"INTERNAL"}}`,
+			wantOutcome: "upstream_error_event",
+		},
+		{
+			name:        "400 json error body",
+			path:        "/v1beta/models/gemini-4-carbon:generateContent",
+			status:      400,
+			body:        `{"error":{"code":400,"message":"bad request","status":"INVALID_ARGUMENT"}}`,
+			wantOutcome: "completed",
+			wantError:   true,
+		},
+		{
+			name:        "500 json error body",
+			path:        "/v1beta/models/gemini-4-carbon:generateContent",
+			status:      500,
+			body:        `{"error":{"code":500,"message":"internal","status":"INTERNAL"}}`,
+			wantOutcome: "completed",
+			wantError:   true,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			up := newUpstream(t, reply(tc.status, tc.body))
+			g := newGateway(t, "providers:\n"+prov("google", "gemini", up.URL)+`
+routes:
+  - model: gemini-4-carbon
+    targets: [{provider: google}]
+`)
+			res := g.post(t, tc.path, geminiBody)
+			if res.status != tc.status || res.body != tc.body {
+				t.Fatalf("got %d %q, want %d %q", res.status, res.body, tc.status, tc.body)
+			}
+			row := g.row(t, res.rid)
+			if row.Outcome != tc.wantOutcome {
+				t.Errorf("outcome = %q, want %q", row.Outcome, tc.wantOutcome)
+			}
+			if hasErr := row.Error != nil && *row.Error != ""; hasErr != tc.wantError {
+				t.Errorf("row.Error = %v, wantError %v", deref(row.Error), tc.wantError)
+			}
+			if tc.wantOutput != 0 && deref(row.OutputTokens) != tc.wantOutput {
+				t.Errorf("output_tokens = %v, want %d", deref(row.OutputTokens), tc.wantOutput)
+			}
+		})
+	}
+}

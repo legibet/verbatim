@@ -141,8 +141,9 @@ func (p *bodyParser) state() *usageState {
 func (p *bodyParser) Usage() (Usage, bool) { st := p.state(); return st.usage, st.ok }
 func (p *bodyParser) ResponseID() string   { return p.state().id }
 
-// ErrorEvent is always false for a whole body: its status line already told.
-func (p *bodyParser) ErrorEvent() bool { return false }
+// ErrorEvent reports whether the parsed body carried an error object; callers
+// gate outcomeErrorEvent on an HTTP 2xx status.
+func (p *bodyParser) ErrorEvent() bool { return p.state().errorEvent }
 
 // num returns a JSON number as an int64, or nil when r is not a number.
 func num(r gjson.Result) *int64 {
