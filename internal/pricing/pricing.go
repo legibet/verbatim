@@ -42,6 +42,12 @@ type Price struct {
 // prices it.
 func (p Price) HasImagePrice() bool { return p.ImageInput != nil || p.ImageOutput != nil }
 
+// AppliesTo reports whether the price applies to requests of proto.
+// An images request is priced only by an entry with an image price.
+func (p Price) AppliesTo(proto protocol.ID) bool {
+	return proto != protocol.Images || p.HasImagePrice()
+}
+
 // Tier is a context-size price tier. It applies when the request's context
 // exceeds Size; a nil price inherits the base Price.
 type Tier struct {
@@ -252,7 +258,7 @@ func (t *Table) Lookup(clientModel, upstreamModel string) (key string, p Price, 
 // logged with these model names.
 func (t *Table) Prices(proto protocol.ID, clientModel, upstreamModel string) bool {
 	_, p, ok := t.Lookup(clientModel, upstreamModel)
-	return ok && (proto != protocol.Images || p.HasImagePrice())
+	return ok && p.AppliesTo(proto)
 }
 
 // Models returns the priced model ids, sorted.
@@ -328,7 +334,7 @@ func Cost(u protocol.Usage, p Price) (usd float64, priceJSON []byte, ok bool) {
 	// output price outputs only images.
 	textIn, textOut := n(u.Input), n(u.Output)
 	imageIn, imageOut := n(u.InputImage), n(u.OutputImage)
-	if p.ImageInput != nil || p.ImageOutput != nil {
+	if p.HasImagePrice() {
 		if u.InputImage == nil || u.OutputImage == nil && output != nil {
 			return 0, nil, false
 		}

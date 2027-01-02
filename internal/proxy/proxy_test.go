@@ -2032,6 +2032,37 @@ affinity:
 	}
 }
 
+// A reload closes the idle upstream connections of the configuration it
+// replaces instead of leaving them to the transport's idle timeout.
+func TestSetConfigClosesIdleConnections(t *testing.T) {
+	closed := make(chan struct{}, 1)
+	up := httptest.NewUnstartedServer(reply(200, `{}`))
+	up.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateClosed {
+			select {
+			case closed <- struct{}{}:
+			default:
+			}
+		}
+	}
+	up.Start()
+	t.Cleanup(up.Close)
+	g := newGateway(t, "providers:\n"+prov("a", "chat", up.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	if res := g.post(t, "/v1/chat/completions", chatBody); res.status != 200 {
+		t.Fatalf("got %d %s", res.status, res.body)
+	}
+	g.h.SetConfig(g.cfg, g.h.Models())
+	select {
+	case <-closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the replaced configuration's idle upstream connection is still open")
+	}
+}
+
 // A target whose request cannot be built is a failed attempt that does not
 // touch the breaker, and the loop moves on (docs/routing.md).
 func TestUnbuildableTargetFailsOver(t *testing.T) {

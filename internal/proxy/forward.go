@@ -791,7 +791,7 @@ func (x *exchange) setUsage(u protocol.Usage, upstreamModel string) {
 		return
 	}
 	x.row.PriceKey = &key
-	if x.proto.ID() == protocol.Images && !price.HasImagePrice() {
+	if !price.AppliesTo(x.proto.ID()) {
 		return
 	}
 	if usd, priceJSON, ok := pricing.Cost(u, price); ok {
