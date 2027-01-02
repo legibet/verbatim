@@ -207,7 +207,7 @@ func (s *responsesSocket) relay(ctx context.Context, cancel context.CancelCauseF
 		case <-s.timer.C:
 			err = errIdle
 		case <-s.upDone:
-			err = s.upErr
+			err = s.handleUpstreamDone()
 		case <-retired:
 			retired = nil
 		case <-s.wake:
@@ -302,6 +302,13 @@ func (s *responsesSocket) fromClient(ctx context.Context, m socketMessage) error
 			s.h.inflight.Add(-1)
 		}
 	}()
+	select {
+	case <-s.upDone:
+		if err := s.handleUpstreamDone(); err != nil {
+			return err
+		}
+	default:
+	}
 	event := protocol.ReadResponsesEvent(m.data)
 	create := m.typ == websocket.MessageText && event.Type == "response.create"
 	if !m.admitted {
@@ -392,10 +399,16 @@ func (s *responsesSocket) createIdle(ctx context.Context, x *exchange, body []by
 		}
 
 		// If the attached upstream already exited (e.g. closed right after a
-		// failover error event), clear it so a later candidate dials fresh.
+		// failover error event), detach it so a later candidate dials fresh,
+		// while preserving any client write failure.
 		select {
 		case <-s.upDone:
-			s.up, s.provider, s.upDone, s.upErr = nil, "", nil, nil
+			if err := s.handleUpstreamDone(); err != nil {
+				if aborted, rerr := s.abortIdleAttempt(ctx, x, c.Provider, endpoint, probe, a, err); aborted {
+					return rerr, false
+				}
+				return err, false
+			}
 		default:
 		}
 		// Never reuse an upstream socket twice in one create after it returned
@@ -836,6 +849,24 @@ func matchesFirstEvent(event protocol.ResponsesEvent, streamID string) bool {
 		return false
 	}
 	return event.StreamID == streamID || (event.Type == "error" && event.StreamID == "")
+}
+
+// handleUpstreamDone inspects a closed s.upDone. When no turn is active and
+// the upstream did not exit on a client write failure, it detaches the dead
+// upstream and returns nil so the client socket stays open; otherwise it
+// returns the exit error to tear down the relay.
+func (s *responsesSocket) handleUpstreamDone() error {
+	s.mu.Lock()
+	active := s.active
+	s.mu.Unlock()
+	if _, clientWriteErr := errors.AsType[clientWriteError](s.upErr); active > 0 || clientWriteErr {
+		return s.upErr
+	}
+	if s.up != nil {
+		_ = s.up.CloseNow()
+	}
+	s.up, s.provider, s.upDone, s.upErr = nil, "", nil, nil
+	return nil
 }
 
 // detach closes the current upstream connection, waits for its reader to exit,

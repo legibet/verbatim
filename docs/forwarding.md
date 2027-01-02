@@ -59,7 +59,7 @@ After the upgrade, gateway request errors use Responses events such as `{"type":
 
 An idle socket takes no `max_inflight` slot. Reading and forwarding a client message takes one slot, and a forwarded create keeps it until the upstream sends its terminal event or the socket closes. An upstream `error` event without a `stream_id` counts as the terminal event when only one stream is in flight; otherwise it is only forwarded. At capacity, text control messages up to 8 KiB can still reach an active turn. Other messages receive `too_many_inflight`. Client messages are bounded by `max_body_bytes` and upstream messages by the larger of that limit and 32 MiB.
 
-On an idle socket, the endpoint's `header_timeout` bounds both the upstream handshake and the wait for the first turn event (separate budgets, not extended by non-turn frames). `idle_timeout` limits each write in either direction and upstream silence while a committed response is in flight, or while a busy socket waits on another turn; WebSocket protocol pings do not reset it. A socket waiting between turns has no gateway idle deadline.
+On an idle socket, the endpoint's `header_timeout` bounds both the upstream handshake and the wait for the first turn event (separate budgets, not extended by non-turn frames). `idle_timeout` limits each write in either direction and upstream silence while a committed response is in flight, or while a busy socket waits on another turn; WebSocket protocol pings do not reset it. A socket waiting between turns has no gateway idle deadline; if the upstream closes while no response is in flight, verbatim detaches it without closing the client socket and dials a fresh upstream on the next `response.create`.
 
 On reload or shutdown, idle sockets close with status 1001. Sockets with responses in flight reject new creates, still forward controls, and close with 1001 after delivering the remaining terminal events. New connections after a reload use the new configuration. Shutdown also rejects upgrades and cuts remaining sockets at the [shutdown deadline](architecture.md#state).
 
@@ -124,7 +124,7 @@ Errors verbatim generates itself use the inbound protocol's native shape so SDKs
 | `all_upstreams_failed` | 502 | every candidate failed and the last attempt got no upstream response |
 | `all_upstreams_open` | 502 | every candidate skipped by an open breaker |
 | `upstream_handshake_failed` | the upstream's | WebSocket only. The last attempted handshake returned an HTTP error. The message includes up to 1 KiB of the upstream body when available. |
-| `invalid_request` | 400 | WebSocket only: a message other than `response.create` arrived before the socket had an upstream connection |
+| `invalid_request` | 400 | WebSocket only: a message other than `response.create` arrived while no upstream connection was attached |
 | `socket_busy` | 409 | WebSocket only: a `response.create` needs another upstream connection while a response is in flight |
 | `gateway_draining` | 503 | a WebSocket upgrade during shutdown, or a new create on a socket draining after reload or shutdown |
 | `internal_error` | 500 | the ownership lookup failed |
