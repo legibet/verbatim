@@ -6,7 +6,7 @@ require (
 	github.com/andybalholm/brotli v1.3.0
 	github.com/coder/websocket v1.8.17
 	github.com/klauspost/compress v1.21.0
-	github.com/tidwall/gjson v1.22.2
+	github.com/tidwall/gjson v1.22.4
 	github.com/tidwall/sjson v1.2.12
 	gopkg.in/yaml.v3 v3.0.1
 	modernc.org/sqlite v1.64.0
