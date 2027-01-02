@@ -591,6 +591,13 @@ func TestBodyBounds(t *testing.T) {
 	if u, ok := p.Usage(); ok || p.ResponseID() != "" {
 		t.Errorf("usage from a truncated body: %s", show(u))
 	}
+
+	// A body at the size limit with deep nesting must not overflow the stack.
+	p = Lookup(Chat).NewUsageParser(Create, false)
+	feed(p, strings.Repeat("[", maxBodyBytes), 0)
+	if u, ok := p.Usage(); ok || p.ResponseID() != "" {
+		t.Errorf("usage from a deeply nested body: %s (id %q)", show(u), p.ResponseID())
+	}
 }
 
 // TestGarbage feeds malformed input to every parser; none may panic or
