@@ -32,9 +32,6 @@ import (
 const (
 	// maxErrorBody bounds the body kept from a failed attempt (docs/routing.md).
 	maxErrorBody = 1 << 20
-	// bodyReadProbeBytes is read before pre-sizing a large known-length request
-	// body so spoofed or aborted Content-Length headers cannot force a large allocation.
-	bodyReadProbeBytes = 64 << 10
 	// statusClientClosed is logged when the client went away before any
 	// response was written to it (the nginx convention); nothing is sent.
 	statusClientClosed = 499
@@ -177,6 +174,7 @@ func (h *Handler) newExchange(rt *runtime, w http.ResponseWriter, r *http.Reques
 
 func (x *exchange) run() {
 	rt := x.rt
+	// A declared length over the limit is refused before the body is read.
 	if x.r.ContentLength > rt.cfg.Server.MaxBodyBytes {
 		x.fail(http.StatusRequestEntityTooLarge, "body_too_large", fmt.Sprintf("request body exceeds %d bytes", rt.cfg.Server.MaxBodyBytes))
 		return
@@ -187,7 +185,7 @@ func (x *exchange) run() {
 	}
 	defer x.h.inflight.Add(-1)
 
-	body, err := readRequestBody(x.w, x.r, rt.cfg.Server.MaxBodyBytes)
+	body, err := io.ReadAll(http.MaxBytesReader(x.w, x.r.Body, rt.cfg.Server.MaxBodyBytes))
 	if err != nil {
 		if _, ok := errors.AsType[*http.MaxBytesError](err); ok {
 			x.fail(http.StatusRequestEntityTooLarge, "body_too_large", fmt.Sprintf("request body exceeds %d bytes", rt.cfg.Server.MaxBodyBytes))
@@ -199,50 +197,6 @@ func (x *exchange) run() {
 	x.row.Stream = x.proto.Stream(x.r.URL.Path, body, x.r.Header.Get("Content-Type"))
 	if order := x.targets(body, false, ""); len(order) > 0 {
 		x.attemptAll(body, order)
-	}
-}
-
-// readRequestBody reads r.Body up to limit bytes through http.MaxBytesReader,
-// pre-sizing the buffer when Content-Length is known. For declared lengths
-// above bodyReadProbeBytes, it probes the first 64 KiB before allocating the
-// full buffer so spoofed or aborted headers cannot force a large allocation.
-func readRequestBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, error) {
-	limited := http.MaxBytesReader(w, r.Body, limit)
-	if r.ContentLength <= 0 || r.ContentLength > limit {
-		return io.ReadAll(limited)
-	}
-
-	var buf []byte
-	if r.ContentLength <= bodyReadProbeBytes {
-		buf = make([]byte, 0, r.ContentLength+1)
-	} else {
-		probe := make([]byte, 0, bodyReadProbeBytes)
-		for len(probe) < bodyReadProbeBytes {
-			n, err := limited.Read(probe[len(probe):cap(probe)])
-			probe = probe[:len(probe)+n]
-			if err != nil {
-				if errors.Is(err, io.EOF) {
-					return probe, nil
-				}
-				return probe, err
-			}
-		}
-		buf = make([]byte, len(probe), r.ContentLength+1)
-		copy(buf, probe)
-	}
-
-	for {
-		if len(buf) == cap(buf) {
-			buf = append(buf, 0)[:len(buf)]
-		}
-		n, err := limited.Read(buf[len(buf):cap(buf)])
-		buf = buf[:len(buf)+n]
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return buf, nil
-			}
-			return buf, err
-		}
 	}
 }
 
