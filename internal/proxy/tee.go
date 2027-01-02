@@ -1,11 +1,9 @@
 package proxy
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"compress/zlib"
-	"errors"
 	"io"
 	"log/slog"
 	"mime"
@@ -31,10 +29,9 @@ type usageTee struct {
 	p protocol.UsageParser
 
 	// Set only for a compressed body.
-	in     chan []byte   // write → decoder: compressed chunks
-	out    chan []byte   // decoder → write: decompressed data, nil when the chunk is used up
-	done   chan struct{} // closed when the decoder has exited
-	closed bool
+	in   chan []byte   // write → decoder: compressed chunks
+	out  chan []byte   // decoder → write: decompressed data, nil when the chunk is used up
+	done chan struct{} // closed when the decoder has exited
 }
 
 // eventStream reports whether a committed body is a server-sent event
@@ -58,7 +55,7 @@ func decoder(header http.Header) (open func(io.Reader) (io.ReadCloser, error), o
 	case "", "identity":
 		return nil, true
 	case "gzip", "x-gzip":
-		return openGzip, true
+		return func(r io.Reader) (io.ReadCloser, error) { return gzip.NewReader(r) }, true
 	case "deflate":
 		// HTTP "deflate" is the zlib format (RFC 9110 section 8.4.1.2).
 		return zlib.NewReader, true
@@ -76,51 +73,6 @@ func decoder(header http.Header) (open func(io.Reader) (io.ReadCloser, error), o
 		}, true
 	}
 	return nil, false
-}
-
-// gzipReader decodes one gzip member at a time so each member's trailing bytes
-// are released during usageTee.write instead of waiting for a next-member
-// header or EOF. A shared bufio.Reader preserves any bytes buffered past one
-// member's trailer for concatenated multistream gzip bodies.
-type gzipReader struct {
-	br   *bufio.Reader
-	zr   *gzip.Reader
-	next bool // current member ended; Reset before reading again
-}
-
-func openGzip(r io.Reader) (io.ReadCloser, error) {
-	br := bufio.NewReader(r)
-	zr, err := gzip.NewReader(br)
-	if err != nil {
-		return nil, err
-	}
-	zr.Multistream(false)
-	return &gzipReader{br: br, zr: zr}, nil
-}
-
-func (g *gzipReader) Read(p []byte) (int, error) {
-	for {
-		if g.next {
-			if err := g.zr.Reset(g.br); err != nil {
-				return 0, err
-			}
-			g.zr.Multistream(false)
-			g.next = false
-		}
-		n, err := g.zr.Read(p)
-		if errors.Is(err, io.EOF) {
-			g.next = true
-			if n > 0 {
-				return n, nil
-			}
-			continue
-		}
-		return n, err
-	}
-}
-
-func (g *gzipReader) Close() error {
-	return g.zr.Close()
 }
 
 // newUsageTee prepares the tee for a response with the given headers. An
@@ -212,13 +164,13 @@ func (t *usageTee) write(b []byte) {
 }
 
 // close ends a compressed body: the decompressor sees the end of its input,
-// and what it still releases is parsed. It is idempotent; call it after the
-// last write and before reading the results.
+// and what it still releases is parsed. Call it after the last write and
+// before reading the results; later calls do nothing.
 func (t *usageTee) close() {
-	if t.in != nil && !t.closed {
-		t.closed = true
+	if t.in != nil {
 		close(t.in)
 		t.receive()
+		t.in = nil
 	}
 }
 

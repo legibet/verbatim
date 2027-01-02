@@ -710,12 +710,18 @@ func (x *exchange) commit(resp *http.Response, c route.Candidate) {
 	body := &idleBody{rc: resp.Body, d: x.rt.cfg.Server.IdleTimeout.Std()}
 	defer body.stop()
 	buf := make([]byte, 32<<10)
+	var read int64
 	for {
 		n, err := body.Read(buf)
+		read += int64(n)
 		if n > 0 {
 			chunk := buf[:n]
 			tee.write(chunk)
-			if errors.Is(err, io.EOF) {
+			// A decoder may hold the end of a body, and with it the id of a
+			// non-streamed response, until its input has ended. A client
+			// knows it has the whole body once the last byte the upstream
+			// announced arrives, so the tee ends before that byte is written.
+			if read == resp.ContentLength {
 				tee.close()
 			}
 			if needOwner {
@@ -752,8 +758,8 @@ func (x *exchange) commit(resp *http.Response, c route.Candidate) {
 	}
 	tee.close()
 	if needOwner {
-		// A decoder may hold the end of a body, and with it the id of a
-		// non-streamed response, until its input has ended.
+		// A body without a Content-Length ends for the client when this
+		// handler returns.
 		recordOwner()
 	}
 	if x.row.Outcome == outcomeCompleted && ok2xx && tee.errorEvent() {
