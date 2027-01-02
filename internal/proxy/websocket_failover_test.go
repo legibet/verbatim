@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -803,5 +804,271 @@ breaker:
 	expectSocketCreate(t, ctx, conn, createFrame("m", ""), `{"type":"response.completed","response":{"id":"b:m"}}`)
 	if state := g.h.rt.Load().breakers.State("a.responses"); state.State != "open" || state.Failures != 2 {
 		t.Errorf("a.responses breaker = %+v, want open with 2 failures", state)
+	}
+}
+
+func TestWebSocketIdleUpstreamCloseRedials(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		closeConn func(*websocket.Conn)
+	}{
+		{
+			name:      "normal_closure",
+			closeConn: func(c *websocket.Conn) { _ = c.Close(websocket.StatusNormalClosure, "idle timeout") },
+		},
+		{
+			name:      "abrupt_eof",
+			closeConn: func(c *websocket.Conn) { _ = c.CloseNow() },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			const (
+				turn1     = `{"type":"response.create","model":"m","input":"hi"}`
+				done1     = `{"type":"response.completed","response":{"id":"resp_1"}}`
+				turn2     = `{"type":"response.create","model":"m","previous_response_id":"resp_1","input":"again"}`
+				done2     = `{"type":"response.completed","response":{"id":"resp_2"}}`
+				interrupt = `{"type":"response.interrupt","stream_id":"s1"}`
+			)
+			var handshakes atomic.Int32
+			firstClosed := make(chan struct{})
+			a := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+				conn, err := websocket.Accept(w, r, nil)
+				if err != nil {
+					t.Errorf("upstream accept: %v", err)
+					return
+				}
+				defer conn.CloseNow()
+				if handshakes.Add(1) == 1 {
+					if expectWebSocketFrame(t, ctx, conn, turn1) && writeWebSocketFrame(t, ctx, conn, done1) {
+						tc.closeConn(conn)
+						close(firstClosed)
+					}
+					return
+				}
+				if expectWebSocketFrame(t, ctx, conn, turn2) && writeWebSocketFrame(t, ctx, conn, done2) {
+					_, _, _ = conn.Read(ctx)
+				}
+			})
+			g := newGateway(t, "providers:\n"+websocketProvider("a", a.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+affinity:
+  rules: [{key: [{header: session-id}]}]
+`)
+			conn, _ := dialResponsesWebSocket(t, ctx, g, "", http.Header{"Session-Id": {"s"}})
+			expectSocketCreate(t, ctx, conn, turn1, done1)
+			select {
+			case <-firstClosed:
+			case <-ctx.Done():
+				t.Fatal("first upstream did not close")
+			}
+			// Allow the gateway's upstream reader to observe EOF and detach.
+			time.Sleep(25 * time.Millisecond)
+
+			// Non-create frame while detached returns 400 invalid_request and keeps the socket open.
+			if !writeWebSocketFrame(t, ctx, conn, interrupt) {
+				t.FailNow()
+			}
+			expectWebSocketError(t, ctx, conn, http.StatusBadRequest, "invalid_request", "s1")
+
+			// Next response.create redials a fresh upstream connection and succeeds.
+			expectSocketCreate(t, ctx, conn, turn2, done2)
+			if got := a.count(); got != 2 {
+				t.Errorf("upstream handshakes = %d, want 2", got)
+			}
+			for _, row := range waitWebSocketRows(t, g, 2) {
+				if row.Outcome != outcomeCompleted || deref(row.Provider) != "a" {
+					t.Errorf("unexpected row: provider=%v outcome=%s", deref(row.Provider), row.Outcome)
+				}
+			}
+			waitInflightZero(t, g)
+		})
+	}
+}
+
+func TestWebSocketPostFailoverUpstreamCloseRedials(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const (
+		done1  = `{"type":"response.completed","response":{"id":"a:1"}}`
+		err503 = `{"type":"error","status":503,"error":{"code":"server_error","message":"overloaded"}}`
+		done3  = `{"type":"response.completed","response":{"id":"a:3"}}`
+	)
+	var handshakes atomic.Int32
+	firstClosed := make(chan struct{})
+	a := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("upstream accept: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+		if handshakes.Add(1) == 1 {
+			if !expectWebSocketFrame(t, ctx, conn, createFrame("m", "")) || !writeWebSocketFrame(t, ctx, conn, done1) {
+				return
+			}
+			if !expectWebSocketFrame(t, ctx, conn, createFrame("m", "")) || !writeWebSocketFrame(t, ctx, conn, err503) {
+				return
+			}
+			_ = conn.Close(websocket.StatusGoingAway, "overloaded")
+			close(firstClosed)
+			return
+		}
+		if expectWebSocketFrame(t, ctx, conn, createFrame("m", "")) && writeWebSocketFrame(t, ctx, conn, done3) {
+			_, _, _ = conn.Read(ctx)
+		}
+	})
+	g := newGateway(t, "providers:\n"+websocketProvider("a", a.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+breaker:
+  failure_threshold: 5
+  cooldown: 1h
+`)
+	conn, _ := dialResponsesWebSocket(t, ctx, g, "", nil)
+	expectSocketCreate(t, ctx, conn, createFrame("m", ""), done1)
+	expectSocketCreate(t, ctx, conn, createFrame("m", ""), err503)
+	select {
+	case <-firstClosed:
+	case <-ctx.Done():
+		t.Fatal("first upstream did not close after 503")
+	}
+	time.Sleep(25 * time.Millisecond)
+
+	// Client socket stayed open and redials on turn 3.
+	expectSocketCreate(t, ctx, conn, createFrame("m", ""), done3)
+	if got := a.count(); got != 2 {
+		t.Errorf("upstream handshakes = %d, want 2", got)
+	}
+	var completed, errEvents int
+	for _, row := range waitWebSocketRows(t, g, 3) {
+		switch row.Outcome {
+		case outcomeCompleted:
+			completed++
+		case outcomeErrorEvent:
+			errEvents++
+			if row.Status != http.StatusServiceUnavailable {
+				t.Errorf("error event status = %d, want 503", row.Status)
+			}
+		default:
+			t.Errorf("unexpected row outcome = %s", row.Outcome)
+		}
+	}
+	if completed != 2 || errEvents != 1 {
+		t.Errorf("outcomes completed=%d error_event=%d, want 2 and 1", completed, errEvents)
+	}
+	waitInflightZero(t, g)
+}
+
+func TestWebSocketActiveTurnNormalCloseTruncates(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	const (
+		create  = `{"type":"response.create","model":"m"}`
+		created = `{"type":"response.created","response":{"id":"resp_active"}}`
+	)
+	a := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("upstream accept: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+		if expectWebSocketFrame(t, ctx, conn, create) && writeWebSocketFrame(t, ctx, conn, created) {
+			_ = conn.Close(websocket.StatusNormalClosure, "upstream closing mid-turn")
+		}
+	})
+	g := newGateway(t, "providers:\n"+websocketProvider("a", a.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	conn, rid := dialResponsesWebSocket(t, ctx, g, "", nil)
+	expectSocketCreate(t, ctx, conn, create, created)
+	if _, _, err := conn.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+		t.Fatalf("read after active-turn normal close = %v, want StatusNormalClosure", err)
+	}
+	if !g.h.Wait(time.Second) {
+		t.Fatal("gateway handler did not exit after active-turn close")
+	}
+	row := g.row(t, rid)
+	if row.Outcome != "truncated" {
+		t.Errorf("outcome = %s, want truncated", row.Outcome)
+	}
+	if got := g.h.inflight.Load(); got != 0 {
+		t.Errorf("inflight = %d, want 0", got)
+	}
+}
+
+func TestWebSocketIdleClientWriteErrorClosesSocket(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	startFlood := make(chan struct{})
+	upDone := make(chan error, 1)
+	pad := strings.Repeat("x", 256<<10)
+	pingFrame := fmt.Sprintf(`{"type":"provider.ping","pad":%q}`, pad)
+	a := newUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Errorf("upstream accept: %v", err)
+			return
+		}
+		defer conn.CloseNow()
+		if !expectWebSocketFrame(t, ctx, conn, createFrame("m", "")) ||
+			!writeWebSocketFrame(t, ctx, conn, `{"type":"response.completed","response":{"id":"a:1"}}`) {
+			return
+		}
+		select {
+		case <-startFlood:
+		case <-ctx.Done():
+			return
+		}
+		for {
+			if err := conn.Write(ctx, websocket.MessageText, []byte(pingFrame)); err != nil {
+				upDone <- err
+				return
+			}
+		}
+	})
+	g := newGateway(t, "server:\n  idle_timeout: 150ms\nproviders:\n"+websocketProvider("a", a.URL)+`
+routes:
+  - model: m
+    targets: [{provider: a}]
+`)
+	conn, _ := dialResponsesWebSocket(t, ctx, g, "", nil)
+	expectSocketCreate(t, ctx, conn, createFrame("m", ""), `{"type":"response.completed","response":{"id":"a:1"}}`)
+
+	// Stop reading on the client socket while the idle upstream sends non-turn
+	// frames. Once the loopback buffer fills, writing to s.client times out and
+	// produces a clientWriteError, which must tear down the socket rather than
+	// detaching the upstream.
+	close(startFlood)
+	if !g.h.Wait(3 * time.Second) {
+		t.Fatal("gateway did not tear down idle socket after clientWriteError")
+	}
+	select {
+	case err := <-upDone:
+		if err == nil {
+			t.Error("expected upstream write to fail when gateway closed socket")
+		}
+	case <-ctx.Done():
+		t.Fatal("upstream handler did not exit")
+	}
+	waitInflightZero(t, g)
+}
+
+func waitInflightZero(t *testing.T, g *gateway) {
+	t.Helper()
+	for deadline := time.Now().Add(time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if g.h.inflight.Load() == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("inflight = %d, want 0", g.h.inflight.Load())
+		}
 	}
 }
