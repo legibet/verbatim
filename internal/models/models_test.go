@@ -439,3 +439,167 @@ func names(c *Cache) []string {
 	}
 	return out
 }
+
+func TestRefreshCoalesces(t *testing.T) {
+	release := make(chan struct{})
+	newBlocked := func(round1, round2 string) (*httptest.Server, *atomic.Int64, chan struct{}) {
+		t.Helper()
+		var hits atomic.Int64
+		entered := make(chan struct{}, 16)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			n := hits.Add(1)
+			entered <- struct{}{}
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			if n == 1 {
+				io.WriteString(w, openai(round1))
+			} else {
+				io.WriteString(w, openai(round2))
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv, &hits, entered
+	}
+
+	p1, hits1, entered1 := newBlocked("m-1", "m-1b")
+	p2, hits2, entered2 := newBlocked("m-2", "m-2b")
+	cfg, _, err := config.Parse(fmt.Appendf(nil, `
+providers:
+  p1: {key: k1, endpoints: {chat: {base_url: %s}}}
+  p2: {key: k2, endpoints: {chat: {base_url: %s}}}
+routes:
+  - model: "m-*"
+    targets: [{provider: p1}, {provider: p2}]
+`, p1.URL, p2.URL), "test.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := New(cfg, time.Hour, 5*time.Second)
+
+	// An already-canceled context returns without starting any upstream fetch.
+	canceled, cancelNow := context.WithCancel(t.Context())
+	cancelNow()
+	c.Refresh(canceled)
+	if hits1.Load() != 0 || hits2.Load() != 0 {
+		t.Fatalf("canceled Refresh hit upstreams: p1=%d p2=%d", hits1.Load(), hits2.Load())
+	}
+
+	// Caller 1 starts the refresh and will cancel mid-flight.
+	ctx1, cancel1 := context.WithCancel(t.Context())
+	caller1Done := make(chan struct{})
+	go func() {
+		defer close(caller1Done)
+		c.Refresh(ctx1)
+	}()
+	<-entered1
+	<-entered2
+
+	// Additional concurrent callers join the in-flight refresh.
+	const extraCallers = 4
+	var started sync.WaitGroup
+	started.Add(extraCallers)
+	waitersDone := make(chan struct{})
+	var waiters sync.WaitGroup
+	for range extraCallers {
+		waiters.Go(func() {
+			started.Done()
+			c.Refresh(t.Context())
+		})
+	}
+	go func() {
+		waiters.Wait()
+		close(waitersDone)
+	}()
+	started.Wait()
+	// Give extra callers a moment to park in Refresh before releasing.
+	time.Sleep(20 * time.Millisecond)
+
+	// Canceling caller 1 returns it promptly without aborting the shared fetch.
+	cancel1()
+	select {
+	case <-caller1Done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled caller did not return promptly")
+	}
+	select {
+	case <-waitersDone:
+		t.Fatal("remaining waiters returned before upstreams completed")
+	default:
+	}
+
+	// Release upstreams and verify all waiters finish with one fetch per endpoint.
+	close(release)
+	select {
+	case <-waitersDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("remaining waiters did not finish after upstreams completed")
+	}
+	if hits1.Load() != 1 || hits2.Load() != 1 {
+		t.Fatalf("upstream hits after coalesced round: p1=%d p2=%d, want 1 each", hits1.Load(), hits2.Load())
+	}
+	if got := names(c); !slices.Equal(got, []string{"m-1", "m-2"}) {
+		t.Errorf("Names() after first round = %v, want [m-1 m-2]", got)
+	}
+
+	// A subsequent Refresh starts a new round of fetches.
+	c.Refresh(t.Context())
+	if hits1.Load() != 2 || hits2.Load() != 2 {
+		t.Fatalf("upstream hits after second round: p1=%d p2=%d, want 2 each", hits1.Load(), hits2.Load())
+	}
+	if got := names(c); !slices.Equal(got, []string{"m-1b", "m-2b"}) {
+		t.Errorf("Names() after second round = %v, want [m-1b m-2b]", got)
+	}
+}
+
+func TestRefreshCanceledByStartContext(t *testing.T) {
+	var hits atomic.Int64
+	secondEntered := make(chan struct{}, 1)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if hits.Add(1) == 1 {
+			io.WriteString(w, openai("m-1"))
+			return
+		}
+		secondEntered <- struct{}{}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(up.Close)
+
+	cfg, _, err := config.Parse(fmt.Appendf(nil, `
+providers:
+  p: {key: k, endpoints: {chat: {base_url: %s}}}
+routes:
+  - model: "m-*"
+    targets: [{provider: p}]
+`, up.URL), "test.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := New(cfg, time.Hour, 5*time.Second)
+	startCtx, stopStart := context.WithCancel(t.Context())
+	defer stopStart()
+	c.Start(startCtx)
+	// Wait for Start's initial warm fetch to finish.
+	if got := names(c); !slices.Equal(got, []string{"m-1"}) {
+		t.Fatalf("initial Names() = %v", got)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.Refresh(t.Context())
+	}()
+	<-secondEntered
+
+	// Stopping Start's context (as config reload or shutdown does) aborts Refresh.
+	stopStart()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Refresh did not abort when Start context was canceled")
+	}
+}
