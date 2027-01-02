@@ -174,6 +174,11 @@ func (h *Handler) newExchange(rt *runtime, w http.ResponseWriter, r *http.Reques
 
 func (x *exchange) run() {
 	rt := x.rt
+	// A declared length over the limit is refused before the body is read.
+	if x.r.ContentLength > rt.cfg.Server.MaxBodyBytes {
+		x.fail(http.StatusRequestEntityTooLarge, "body_too_large", fmt.Sprintf("request body exceeds %d bytes", rt.cfg.Server.MaxBodyBytes))
+		return
+	}
 	if limit := rt.cfg.Server.MaxInflight; !x.h.acquireSlot(limit) {
 		x.fail(http.StatusServiceUnavailable, "too_many_inflight", fmt.Sprintf("more than %d requests in flight", limit))
 		return
